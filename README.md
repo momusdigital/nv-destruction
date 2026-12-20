@@ -37,6 +37,7 @@ play, in each object's own texture.
 
 - Fallout: New Vegas 1.4.0.525 (Steam, GOG or Epic) and [xNVSE](https://github.com/xNVSE/NVSE/releases) 6 or later.
   Nothing else.
+- Download: [Nexus Mods](https://www.nexusmods.com/newvegas/mods/101160) or the [GitHub release](https://github.com/momusdigital/nv-destruction/releases/latest).
 - Install the zip with Mod Organizer 2 or Vortex, or copy its `NVSE` folder into `Data`.
 - To check it's running: `Data\NVSE\Plugins\NVDestruction.log` says `NV Destruction 1.0.0`.
 - Safe to uninstall at any time: it writes nothing into your saves.
