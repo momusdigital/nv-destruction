@@ -68,6 +68,11 @@ struct Record
     int version = 0;                // bumped on every change that needs a new mesh
     int chips = 0;                  // how many of the bites are chips
 
+    // Q36: a chain-link fence: the squares its posts and rails cover (they hold the mesh up and take kFrameKPa), and how
+    // deep the model is in each square (a torn one leans up to 4 m out of its plane). Empty: any other panel
+    std::vector<uint8_t> frame;
+    std::vector<float> kLo, kHi;
+
     int Index(int i, int j) const { return j * nu + i; }
     bool CellAt(float u, float v, int& i, int& j) const
     {
@@ -138,6 +143,49 @@ inline void AddWood(Record& r, const Mesh& m)
                 float w2 = ((bu - au) * (pv - av) - (pu - au) * (bv - av)) / d;
                 if (w1 >= -eps && w2 >= -eps && w1 + w2 <= 1 + eps)
                     r.wood[r.Index(su / kSub, sv / kSub)] |= (uint16_t)(1u << ((su % kSub) + kSub * (sv % kSub)));
+            }
+    }
+}
+
+// Q36: a chain-link fence: the squares of its frame (posts, rails: `frame`'s triangles), and every square's depth.
+inline void AddFrame(Record& r, const Mesh& m, bool frame)
+{
+    if (r.shape != Shape::Panel || r.state.empty())
+        return;
+    if (r.frame.empty())
+        r.frame.assign(r.state.size(), 0), r.kLo.assign(r.state.size(), 1e30f), r.kHi.assign(r.state.size(), -1e30f);
+    const int U = r.f.u, V = r.f.v, K = r.f.k;
+    if (frame)
+    {
+        Record t = r;
+        t.wood.clear();
+        AddWood(t, m);
+        for (size_t c = 0; c < t.wood.size(); ++c)
+            r.frame[c] |= t.wood[c] != 0;
+    }
+    for (size_t t = 0; t + 2 < m.idx.size(); t += 3)
+    {
+        const float *P[3] = {m.v[m.idx[t]].p, m.v[m.idx[t + 1]].p, m.v[m.idx[t + 2]].p};
+        float lo[3], hi[3];
+        for (int k = 0; k < 3; ++k)
+            lo[k] = std::min({P[0][k], P[1][k], P[2][k]}), hi[k] = std::max({P[0][k], P[1][k], P[2][k]});
+        const int i0 = std::max(0, (int)std::floor((lo[U] - r.u0) / kCell)), i1 = std::min(r.nu - 1, (int)std::floor((hi[U] - r.u0) / kCell));
+        const int j0 = std::max(0, (int)std::floor((lo[V] - r.v0) / kCell)), j1 = std::min(r.nv - 1, (int)std::floor((hi[V] - r.v0) / kCell));
+        // its depth over the square: its plane's at the square's middle, within the triangle's own range
+        const float a[3] = {P[1][0] - P[0][0], P[1][1] - P[0][1], P[1][2] - P[0][2]}, b[3] = {P[2][0] - P[0][0], P[2][1] - P[0][1], P[2][2] - P[0][2]};
+        const float n[3] = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+        const bool flat = std::fabs(n[K]) > 1e-3f;
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i)
+            {
+                float d0 = lo[K], d1 = hi[K];
+                if (flat && hi[K] - lo[K] > kCell)
+                {
+                    const float du = r.u0 + (i + 0.5f) * kCell - P[0][U], dv = r.v0 + (j + 0.5f) * kCell - P[0][V];
+                    d0 = d1 = std::max(lo[K], std::min(hi[K], P[0][K] - (n[U] * du + n[V] * dv) / n[K]));
+                }
+                float &kl = r.kLo[(size_t)r.Index(i, j)], &kh = r.kHi[(size_t)r.Index(i, j)];
+                kl = std::min(kl, d0), kh = std::max(kh, d1);
             }
     }
 }
@@ -698,6 +746,8 @@ inline std::vector<uint16_t> HeldWood(const Record& r, const std::vector<uint16_
         {
             if (!on(su, sv))
                 continue;
+            if (!r.frame.empty() && !r.edgeHeld && !r.frame[r.Index(su / kSub, sv / kSub)])
+                continue;  // Q36: chain-link stands on its posts, not on its mesh
             const bool anchor = r.edgeHeld ? !material(su + 1, sv) || !material(su - 1, sv) || !material(su, sv + 1) || !material(su, sv - 1)
                                            : hgt[r.Index(su / kSub, sv / kSub)] <= lowest + kCell * 0.75f;
             if (anchor)
@@ -774,7 +824,8 @@ inline std::vector<std::vector<int>> Collapse(Record& r, bool ragged = true, flo
         float above = 0;
         int give = -1;
         // nv-visuals patch 13: no rows give way under an edge-held panel's weight (it hangs from all its edges)
-        for (int b = r.edgeHeld ? -1 : rows - 1; b >= 0; --b)
+        for (int b = r.edgeHeld || !r.frame.empty() ? -1 : rows - 1;  // (nor under a chain-link fence's: its posts carry it)
+              b >= 0; --b)
         {
             // patch 10: or the band of three rows around it (the rows past the ends count as the row itself)
             const int bm = mat[b] + (b > 0 ? mat[b - 1] : mat[b]) + (b + 1 < rows ? mat[b + 1] : mat[b]);
@@ -1106,7 +1157,7 @@ inline int OpenDisc(Record& r, float u, float v, float rad)
             if (du * du + dv * dv > rad * rad)
                 continue;
             int c = r.Index(i, j);
-            if (r.state[c] == kSolid)
+            if (r.state[c] == kSolid && (r.frame.empty() || !r.frame[(size_t)c]))
                 r.state[c] = kOpen, cells.push_back(c);
         }
     if (!cells.empty())
@@ -1130,7 +1181,7 @@ inline int SwingPanel(Record& r, float u, float v, const Swing& s)
     if (!r.mat || s.t < 0)
         return -1;
     const std::string m = r.mat->name;
-    const float cm = m == "thin wood" ? s.woodCm : m == "sheet metal" ? s.metalCm : 0.f;
+    const float cm = m == "thin wood" ? s.woodCm : m == "sheet metal" || m == "chain-link" ? s.metalCm : 0.f;
     if (cm <= 0)
         return -1;
     const float rad = 0.5f * cm / 100.f * kUnitsPerM;
@@ -1194,11 +1245,14 @@ inline int BlastPanel(Record& r, const float* center, float kg, float woodUnits 
             if (r.state[c] != kSolid)
                 continue;
             float p[3];
-            p[r.f.u] = r.u0 + (i + 0.5f) * kCell, p[r.f.v] = r.v0 + (j + 0.5f) * kCell, p[r.f.k] = mid;
+            p[r.f.u] = r.u0 + (i + 0.5f) * kCell, p[r.f.v] = r.v0 + (j + 0.5f) * kCell;
+            p[r.f.k] = !r.kLo.empty() && r.kLo[(size_t)c] <= r.kHi[(size_t)c] ? 0.5f * (r.kLo[(size_t)c] + r.kHi[(size_t)c]) : mid;
             float d = std::sqrt((p[0] - center[0]) * (p[0] - center[0]) + (p[1] - center[1]) * (p[1] - center[1]) +
                                 (p[2] - center[2]) * (p[2] - center[2])) /
                       (kUnitsPerM * reach);
             const float P = Pressure(kg, d);
+            if (!r.frame.empty() && r.frame[(size_t)c] && P <= kFrameKPa * PanelBlastMul())
+                continue;  // Q36: a post or a rail
             if (P > kPa || d <= within)
                 r.state[c] = kOpen, ++opened;
             else if (P > 0.5f * kPa)

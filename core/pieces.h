@@ -39,6 +39,7 @@ inline Mass MassFor(const Material* m)
     static const Mass t[] = {{"thin wood", 500.f, 3.81f},   // 1.5 inch boards (the creator)
                              {"heavy wood", 650.f, 7.62f},  // 3 inch timbers
                              {"sheet metal", 7800.f, 0.3f}, // 3 mm steel
+                             {"chain-link", 7800.f, 0.05f},  // Q36: 4 kg a square metre, its rails with it
                              {"glass", 2500.f, 0.6f},
                              {"sandbag", 1600.f, 0.f}, {"cinder block", 1400.f, 0.f}, {"car", 300.f, 0.f},
                              {"concrete", 2400.f, 0.f}, {"rock", 2600.f, 0.f}};
@@ -98,6 +99,15 @@ inline PieceBox RectBox(const Record& r, const SqRect& q)
     b.c[f.u] = (u0 + u1) * 0.5f, b.h[f.u] = std::max(0.5f, (u1 - u0) * 0.5f);
     b.c[f.v] = (v0 + v1) * 0.5f, b.h[f.v] = std::max(0.5f, (v1 - v0) * 0.5f);
     b.c[f.k] = (f.lo[f.k] + f.hi[f.k]) * 0.5f, b.h[f.k] = std::max(0.5f, f.Thick() * 0.5f);
+    if (!r.kLo.empty())  // Q36: a chain-link fence, only as deep as it is there
+    {
+        float lo = 1e30f, hi = -1e30f;
+        for (int j = q.j0; j <= q.j1; ++j)
+            for (int i = q.i0; i <= q.i1; ++i)
+                lo = std::min(lo, r.kLo[(size_t)r.Index(i, j)]), hi = std::max(hi, r.kHi[(size_t)r.Index(i, j)]);
+        if (lo <= hi)
+            b.c[f.k] = 0.5f * (lo + hi), b.h[f.k] = std::max(1.5f, 0.5f * (hi - lo));
+    }
     return b;
 }
 
@@ -133,8 +143,27 @@ inline std::vector<PieceBox> StandingBoxes(const Record& r)
     std::vector<PieceBox> out;
     const std::vector<uint8_t> top = TopFrail(r);
     // squares with no material (air between and around a model's boards, from the wood map) get no box
-    for (const SqRect& q : MergeRects(r, [&](int c) { return r.state[c] == kSolid && WoodBits(r, c) != 0 && !top[c]; }))
-        out.push_back(RectBox(r, q));
+    auto solid = [&](int c) { return r.state[c] == kSolid && WoodBits(r, c) != 0 && !top[c]; };
+    if (r.kLo.empty())
+    {
+        for (const SqRect& q : MergeRects(r, solid))
+            out.push_back(RectBox(r, q));
+        return out;
+    }
+    // Q36: a chain-link fence: its footings and post heads apart from the thin rest; what leans in small rectangles
+    auto fat = [&](int c) { return r.kHi[(size_t)c] - r.kLo[(size_t)c] > 16.f; };
+    for (int pass = 0; pass < 2; ++pass)
+        for (const SqRect& q : MergeRects(r, [&](int c) { return solid(c) && fat(c) == (pass == 1); }))
+        {
+            if (pass == 1 || 2.f * RectBox(r, q).h[r.f.k] <= 34.f)
+            {
+                out.push_back(RectBox(r, q));
+                continue;
+            }
+            for (int j = q.j0; j <= q.j1; j += 4)
+                for (int i = q.i0; i <= q.i1; i += 6)
+                    out.push_back(RectBox(r, {i, j, std::min(i + 5, q.i1), std::min(j + 3, q.j1)}));
+        }
     return out;
 }
 
@@ -160,7 +189,7 @@ inline PieceShape ShapeOf(const Record& r, const std::vector<int>& piece)
     }
     // nv-visuals patch 10 (the creator, 18 Dec: a cut top "has trouble falling down, like it's colliding with
     // something"): the bounds box of a piece cut along a jagged line reached down over squares still standing, whose
-    // fixed boxes it then started inside (his log: a top of 419 squares on a box of 493). The box shrinks, a side at a
+    // fixed boxes it then started inside (their log: a top of 419 squares on a box of 493). The box shrinks, a side at a
     // time (the side giving up the fewest of the piece's squares), until no standing square is inside it, then sits
     // 1 unit in from its squares' edges so it doesn't start touching the stump's boxes either.
     {

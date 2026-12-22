@@ -1,7 +1,8 @@
 # How NV Destruction was tested
 
 NV Destruction was written by AI coding agents (Claude by Anthropic, and Devin) and directed by Momus Digital. Because
-the code is AI-written, every behaviour was checked in four ways before release.
+the code is AI-written, it was checked in four ways before release, and 2.0 was also reviewed by two separate AI
+reviewers told to look for bugs. This page covers 2.0.0, with 1.0.0's results where they differ.
 
 ## 1. Against the game's own code
 
@@ -14,8 +15,8 @@ another plugin's patch.
 
 ## 2. Host tests (no game needed)
 
-`tests/run.sh` runs 317 tests of the mesh cutter, the material rules, the damage record, piece collapse and blast
-reach, on any C++17 compiler. They run on every change.
+`tests/run.sh` runs 435 tests (317 in 1.0.0) of the mesh cutter, the material rules, the damage record, panels and
+boards, piece collapse and blast reach, on any C++17 compiler. The cutter was also run on damaged and random meshes.
 
 ## 3. The automated in-game suite
 
@@ -25,14 +26,27 @@ straight at a chosen spot. It throws grenades, swings melee, saves and loads, an
 the result from the game's state: the mod's damage records, the Havok physics world, object positions and the rays
 the game casts. None of them are judged from screenshots.
 
-The suite has 107 checks in 24 groups: rounds, rules, blasts, rocks and concrete, rays through holes, stress (long
-minigun fire), enemies shooting through cover, collapse and falling pieces, missiles, area reset, save and load,
-melee, vehicles, crates, signs and posts, among others. Each release candidate runs it from a fresh start: 1.0.0
-passed 107 of 107. A separate run cuts one object over and over to watch frame times and memory.
+It covers rounds, rules, blasts, rocks and concrete, rays through holes, stress (long minigun fire), enemies shooting
+through cover, collapse and falling pieces, area reset, save and load, melee, vehicles, crates, signs and posts. 2.0
+added RVs and wrecks, shacks, door barricades, barrels and chain-link, deathclaws and people breaking in, and frame
+times.
+
+**2.0.0: about 480 checks, 470 passed and 11 failed.** Eight of the failures are small issues known before the release.
+The other three (a bus's front panel, a fixed barrel tipping over, people with sledges getting into a trailer in time)
+come and go from run to run, on earlier builds too. No crashes or memory faults were logged. The released DLL then
+passed its own shorter runs, 9 of 9 with the usual plugins and 9 of 9 with xNVSE alone.
+
+**1.0.0:** 107 of 107 checks.
+
+Known and still open in 2.0.0: some fences stay up after being cut at the foot, some intact cars have paper-thin edges,
+a fallen prop can shift a little when you leave the area and come back, and people with sledges can take a minute or
+more to break into a trailer.
 
 ## 4. Play-testing
 
-Momus Digital played each build in a heavily modded, path-traced game and in VR. Bugs found in play (holes that didn't
+Momus Digital played 2.0's features while they were being built, in the regular game and in a heavily modded,
+path-traced one. The fixes from the final review and the last fix for how things look after a load came after that, and
+were checked by the automated suite only. 2.0 wasn't played in VR; 1.0 was. Bugs found in play (holes that didn't
 show under path tracing, a crash after loading, walls you could walk through after a load, frame stalls under minigun fire)
 were traced in the game code, fixed and added to the suite.
 
@@ -40,7 +54,8 @@ were traced in the game code, fixed and added to the suite.
 
 | Setup | CPU | GPU | RAM | System |
 |---|---|---|---|---|
-| Automated suite and VR | AMD Ryzen 7 9850X3D | AMD Radeon RX 7800 XT | 32 GB | Ubuntu 24.04, Wine 9 and Proton |
+| Automated suite and regular play (2.0) | AMD Ryzen AI Max+ 395 | Radeon 8060S (integrated) | 128 GB | Ubuntu 26.04, Wine 10 and Proton |
+| Automated suite and VR (1.0) | AMD Ryzen 7 9850X3D | AMD Radeon RX 7800 XT | 32 GB | Ubuntu 24.04, Wine 9 and Proton |
 | Path-traced play | Intel Core Ultra 9 285K | NVIDIA GeForce RTX 5090 (32 GB) | 64 GB | Ubuntu 24.04, Proton |
 | VR headset | | | | Meta Quest 3 with FNVVR Reborn (pre-release) |
 
@@ -49,7 +64,7 @@ the plugin.
 
 ## Mods tested with
 
-**Automated suite:** xNVSE 6.4.9, JIP LN 57.30, JohnnyGuitar, kNVSE, lStewieAl's Tweaks and NVAC, plus separate runs
+**Automated suite:** xNVSE 6.4.9, JIP LN 57.30, JohnnyGuitar, kNVSE, lStewieAl's Tweaks and NVAC; for 1.0.0 also separate runs
 with MAC-TEN, Sandstone Desert, Physically Based Vehicles and New Vegas Reloaded 4.0 beta 4.
 
 **Path-traced play:** about 170 mods (210 archives, 63 plugins), all at once: the

@@ -15,7 +15,6 @@ namespace rays {
 
 typedef bool(__thiscall* PickFn)(void* world, void* query);
 PickFn g_vanilla = nullptr;
-int g_depth = 0;
 float g_scale = 0.f;  // game units per Havok unit: 1 / the global at 0x011C582C (read at install)
 
 struct Counters
@@ -25,8 +24,12 @@ struct Counters
 
 // Is the world point in an opening of a damaged object? Gives the object and the point's depth along the ray to the
 // object's far side (world units).
-bool InOpening(const float* w, const float* dir, float& beyond)
+// coll: the collidable the ray met. Only the object's own collision has its openings: the ground at a broken fence's foot, or
+// someone standing in the gap, is met as ever (until 22 Dec rays passed both).
+bool InOpening(const float* w, const float* dir, void* coll, float& beyond)
 {
+    void* met = nullptr;
+    bool asked = false;
     for (auto& kv : dmg::g_objs)
     {
         dmg::Obj& o = kv.second;
@@ -40,7 +43,11 @@ bool InOpening(const float* w, const float* dir, float& beyond)
         if (dx * dx + dy * dy + dz * dz > o.radius * o.radius)
             continue;
         ++C.nearDamaged;
-        void* ref = g::Form(o.id);
+        if (!asked)
+            met = coll ? ((void*(__cdecl*)(void*))0x0062B4E0)(coll) : nullptr, asked = true;
+        if (!met || g::Id(met) != o.id)
+            continue;
+        void* ref = g::Ref(o.id);
         if (!ref)
             continue;
         float p[3], d[3];
@@ -78,7 +85,7 @@ bool __fastcall Pick(void* world, void*, void* query)
 {
     bool found = g_vanilla(world, query);
     ++C.picks;
-    if (!found || g_depth > 0 || dmg::g_objs.empty() || g_scale <= 0.f)
+    if (!found || dmg::g_objs.empty() || g_scale <= 0.f)
         return found;
     ++C.hits;
     char* q = (char*)query;
@@ -99,7 +106,7 @@ bool __fastcall Pick(void* world, void*, void* query)
     for (int k = 0; k < 3; ++k)
         dir[k] = (b[k] - a[k]) / len, hit[k] = a[k] + dir[k] * frac * len;
     float beyond = 0;
-    if (!InOpening(hit, dir, beyond))
+    if (!InOpening(hit, dir, *(void**)(q + 0x80), beyond))
         return found;
     ++C.passed;
     float t0 = frac + beyond / len;  // where the second cast starts, as a share of the whole ray
@@ -113,9 +120,7 @@ bool __fastcall Pick(void* world, void*, void* query)
     std::memcpy(saved, from, 16);
     for (int k = 0; k < 3; ++k)
         from[k] = (a[k] + dir[k] * t0 * len) / g_scale;
-    ++g_depth;
-    bool again = g_vanilla(world, query);
-    --g_depth;
+    bool again = g_vanilla(world, query);  // (vanilla itself: no way back into this one)
     std::memcpy(from, saved, 16);
     float f2 = *(float*)(q + 0x40);
     if (!again)

@@ -1,4 +1,5 @@
 // Host tests for the cutter, the rules and the damage record (no game). tests/run.sh builds and runs them.
+#include "../core/stitch.h"
 #include "../core/tiles.h"
 #include "../core/openings.h"
 #include "../core/cut.h"
@@ -6,6 +7,14 @@
 #include "../core/pieces.h"
 #include "../core/rules.h"
 #include "../core/shell.h"
+#include "../core/planks.h"
+#include "../core/shack.h"
+#include "../core/loose.h"
+#include "../core/paint.h"
+#include "../core/rv.h"
+#include "../core/small.h"
+#include <map>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <tuple>
@@ -241,6 +250,14 @@ static void TestWoodLumps()
     CHECK(PlantModel("landscape\\plants\\joshuatree01.nif") && PlantModel("plants\\yucca01.nif") &&
               PlantModel("nv\\trees\\deadtree02.nif") && PlantModel("clutter\\treestump01.nif"),
           "trees, yuccas and stumps are plants");
+    CHECK(Grows("landscape\\trees\\nvhoneymesquitewithered.nif") && Grows("trees\\barrel_cactus\\nv_barrelcactus02.nif") &&
+              Grows("clutter\\creosotebush\\creosotebushlg.nif") && Grows("clutter\\junk\\xanderrootplantdead.nif") && !Grows("landscape\\rocks\\rockcanyon12.nif") &&
+              !Grows("architecture\\urban\\streetdressing\\cementplanterrd01.nif") && !Grows("vehicles\\wreckage\\bushulk01.nif"),
+          "what grows by its folder, not rocks, street furniture or bus wrecks");
+    CHECK(JudgeRound(1, false, 53000, false, 5, 52, 1).cls == 4 && JudgeRound(4, false, 10000, true, 7, 35, 1).heat &&
+              JudgeRound(1, false, 60000, true, 6, 120, 1).cls == 6 && JudgeRound(1, false, 25600, false, 3, 36, 1).cls == 3 &&
+              JudgeRound(1, true, 1550, false, 9, 150, 1).cls == 1 && JudgeRound(8, false, 12000, false, 9, 23, 1).cls == 1,
+          "unknown guns judged by their records: sniper, laser, gauss, .44; rockets and flames stay light");
     CHECK(!PlantModel("clutter\\woodplanksgroup01.nif") && !PlantModel("architecture\\goodsprings\\nv_fencepickburntpost01.nif"),
           "plank piles and fence posts are not");
     CHECK(PostShape(10, 10, 117), "a fence post 10 x 10 x 117: a post");
@@ -1738,7 +1755,7 @@ static void TestPatch16()
     std::printf("patch 16: trailer: 2,540 holes, %zu tris in %zu tiles\n", vc.Tris(), vt.size());
 }
 
-// nv-visuals patch 17 (the creator, 19 Dec): a hole a person fits through opens the collision (an RV he couldn't jump
+// nv-visuals patch 17 (the creator, 19 Dec): a hole a person fits through opens the collision (an RV they couldn't jump
 // through); posts fall apart whole (a hollow post stayed standing); blasts reach further on wood (grenades by fences).
 static void TestPatch17()
 {
@@ -1983,8 +2000,1010 @@ static void TestPatch19()
     CHECK(same, "patch 19: after the walls' cut the mesh is exactly the one cutting without deferring gives");
 }
 
+// v2 proof of concept (core/planks.h): a small barricade of closed board boxes and nail cards, thin along x.
+// Back layer (x -2.0..0): boards A (z 0..15) and B (z 25..40), 180 units long along y. Front layer (x 0..2.0, touching):
+// a diagonal C crossing both, and D crossing B only. Nails: A-C and B-C and B-D at the crossings; end nails (into the
+// frame) at both ends of A and B; none of C's or D's own ends.
+static void AddBox(Mesh& m, const float* c, const float* a0, const float* a1, const float* h)
+{
+    const uint32_t base = (uint32_t)m.v.size();
+    for (int i = 0; i < 8; ++i)
+    {
+        Vtx v;
+        const float sx = (i & 1) ? 1.f : -1.f, sy = (i & 2) ? 1.f : -1.f, sz = (i & 4) ? 1.f : -1.f;
+        v.p[0] = c[0] + sz * h[2];  // thin along x
+        v.p[1] = c[1] + sx * h[0] * a0[1] + sy * h[1] * a1[1];
+        v.p[2] = c[2] + sx * h[0] * a0[2] + sy * h[1] * a1[2];
+        m.v.push_back(v);
+    }
+    const int f[12][3] = {{0, 1, 3}, {0, 3, 2}, {4, 6, 7}, {4, 7, 5}, {0, 4, 5}, {0, 5, 1},
+                          {2, 3, 7}, {2, 7, 6}, {0, 2, 6}, {0, 6, 4}, {1, 5, 7}, {1, 7, 3}};
+    for (auto& t : f)
+        for (int k = 0; k < 3; ++k)
+            m.idx.push_back(base + (uint32_t)t[k]);
+}
+static void AddCard(Mesh& m, float x, float y, float z)
+{
+    // a nail's card: a 1.2 x 1.2 unit quad just in front of the face (seen face on: the two triangles cover it)
+    const uint32_t b = (uint32_t)m.v.size();
+    const float q[4][2] = {{-0.6f, -0.6f}, {0.6f, -0.6f}, {0.6f, 0.6f}, {-0.6f, 0.6f}};
+    for (auto& c : q)
+    {
+        Vtx v;
+        v.p[0] = x, v.p[1] = y + c[0], v.p[2] = z + c[1];
+        m.v.push_back(v);
+    }
+    for (uint32_t t : {0u, 1u, 2u, 0u, 2u, 3u})
+        m.idx.push_back(b + t);
+}
+static Round R50() { Round r; r.energy = 16634; r.cls = 5; r.diameterMm = 12.7f; return r; }
+
+// The four-board scene (see AddBox): A and B at the back (x -2..0), C (diagonal) and D in front (x 0..2).
+static Mesh PlankScene(float& yA, float& yB)
+{
+    Mesh m;
+    const float ay[3] = {0, 1, 0}, az[3] = {0, 0, 1};
+    const float hb[3] = {90.f, 7.5f, 1.f};
+    const float cA[3] = {-1.f, 0.f, 7.5f}, cB[3] = {-1.f, 0.f, 32.5f};
+    AddBox(m, cA, ay, az, hb);
+    AddBox(m, cB, ay, az, hb);
+    const float t = 0.25f;  // C's tilt (rad)
+    const float dC[3] = {0, std::cos(t), std::sin(t)}, nC[3] = {0, -std::sin(t), std::cos(t)};
+    const float cC[3] = {1.f, 0.f, 20.f}, cD[3] = {1.f, -20.f, 32.5f};
+    const float hC[3] = {70.f, 6.f, 1.f}, hD[3] = {15.f, 4.f, 1.f};
+    AddBox(m, cC, dC, nC, hC);
+    AddBox(m, cD, ay, az, hD);
+    // C crosses A where its centreline is at z 7.5: y = -12.5 / tan(t); B where z 32.5: y = +12.5 / tan(t)
+    yA = -12.5f / std::tan(t), yB = 12.5f / std::tan(t);
+    AddCard(m, 2.1f, yA, 7.5f);       // A-C
+    AddCard(m, 2.1f, yB, 32.5f);      // B-C
+    AddCard(m, 2.1f, -20.f, 32.5f);   // B-D
+    AddCard(m, 0.1f, -85.f, 7.5f);    // A's ends
+    AddCard(m, 0.1f, 85.f, 7.5f);
+    AddCard(m, 0.1f, -85.f, 32.5f);   // B's ends
+    AddCard(m, 0.1f, 85.f, 32.5f);
+    return m;
+}
+
+static void TestPlanks()
+{
+    float yA, yB;
+    Mesh m = PlankScene(yA, yB);
+    Frame f;
+    float lo[3], hi[3];
+    Bounds(m, lo, hi);
+    MakeFrame(lo, hi, f);
+    CHECK(f.k == 0 && f.v == 2, "thin along x, v is z (%d %d)", f.k, f.v);
+    const Planks base = FindPlanks({&m}, f);
+    Planks pl = base;
+    CHECK(pl.planks.size() == 4 && pl.pieces.size() == 4, "four boards, one piece each (%zu, %zu)", pl.planks.size(), pl.pieces.size());
+    CHECK(pl.details == 7 && pl.nails.size() == 7, "seven nail cards at seven sites (%d, %zu)", pl.details, pl.nails.size());
+    CHECK(pl.contacts == 3, "three touching pairs, seen face on (%d)", pl.contacts);
+    auto at = [&](const Planks& p, float y, float z) {
+        for (size_t b = 0; b < p.planks.size(); ++b)
+            if (std::fabs(p.planks[b].c[1] - y) < 2 && std::fabs(p.planks[b].c[2] - z) < 2)
+                return (int)b;
+        return -1;
+    };
+    const int A = at(pl, 0, 7.5f), B = at(pl, 0, 32.5f), Cb = at(pl, 0, 20.f), D = at(pl, -20, 32.5f);
+    CHECK(A >= 0 && B >= 0 && Cb >= 0 && D >= 0, "boards found by place (%d %d %d %d)", A, B, Cb, D);
+    if (A < 0 || B < 0 || Cb < 0 || D < 0)
+        return;
+    CHECK(std::fabs(pl.planks[(size_t)Cb].h[0] - 70.f) < 0.5f && std::fabs(pl.planks[(size_t)Cb].h[1] - 6.f) < 0.5f,
+          "the diagonal's size (%.1f x %.1f)", pl.planks[(size_t)Cb].h[0], pl.planks[(size_t)Cb].h[1]);
+    auto touches = [&](const Planks& p, int x, int y) {
+        return std::find(p.touch[(size_t)x].begin(), p.touch[(size_t)x].end(), y) != p.touch[(size_t)x].end();
+    };
+    CHECK(touches(pl, A, Cb) && touches(pl, B, Cb) && touches(pl, B, D) && !touches(pl, A, B) && !touches(pl, Cb, D), "who touches whom");
+    int owned = 0;
+    for (int w : pl.mesh->owner[0])
+        owned += w >= 0;
+    CHECK(owned == (int)m.Tris(), "every triangle has a board (%d of %zu)", owned, m.Tris());
+    // board space: a turn (right-handed), there and back
+    {
+        bool ok = true;
+        for (const Board& b : pl.planks)
+        {
+            const float det = b.a[0][0] * (b.a[1][1] * b.a[2][2] - b.a[1][2] * b.a[2][1]) -
+                              b.a[0][1] * (b.a[1][0] * b.a[2][2] - b.a[1][2] * b.a[2][0]) +
+                              b.a[0][2] * (b.a[1][0] * b.a[2][1] - b.a[1][1] * b.a[2][0]);
+            ok = ok && det > 0.99f;
+        }
+        const Mesh back = MeshFromBoard(pl.planks[(size_t)Cb], MeshToBoard(pl.planks[(size_t)Cb], m));
+        float worst = 0;
+        for (size_t i = 0; i < m.v.size(); ++i)
+            for (int k = 0; k < 3; ++k)
+                worst = std::max(worst, std::fabs(back.v[i].p[k] - m.v[i].p[k]));
+        CHECK(ok && worst < 1e-3f, "board space: right-handed, there and back (%.5f)", worst);
+    }
+    // health by length: B 180 units (257 cm) about 297, D 30 units about 49
+    CHECK(std::fabs(pl.pieces[(size_t)B].hpMax - 300.f * Cm(180.f) / 260.f) < 1.f && pl.pieces[(size_t)D].hpMax < 60.f,
+          "health by length (B %.0f, D %.0f)", pl.pieces[(size_t)B].hpMax, pl.pieces[(size_t)D].hpMax);
+    CHECK(SetGround(pl, 0.f, 1.f, Units(kGroundCm)) == 2 && pl.pieces[(size_t)A].ground && pl.pieces[(size_t)Cb].ground,
+          "A and C are the bottom row");
+    CHECK(Unsupported(pl).empty(), "nothing falls with every board whole");
+    Planks ground = pl;  // the scene with its bottom row, for the cases below
+    // StandingBoards, nothing hit: every triangle as it was
+    CHECK(StandingBoards(pl.planks, *pl.mesh, 0, m, true, true).Tris() == m.Tris(), "nothing hit: the mesh as it was");
+    // the gap between A and B (z 15..25), away from C and D: a line straight through meets no board
+    const float dx[3] = {1, 0, 0};
+    float pgap[3] = {-10.f, -60.f, 20.f};
+    CHECK(BoardsOpen(pl, pgap, dx) && BoardsRound(pl, pgap, dx, R556()).boards == 0, "a round through the gap meets no board");
+    // where A and C cross: a 5.56 goes through A into C (two boards, both holed, each its own); a 9mm stops in A
+    {
+        Planks p = ground;
+        const float pc[3] = {-10.f, yA, 7.5f};
+        BoardsRoundResult r = BoardsRound(p, pc, dx, R556());
+        CHECK(r.boards == 2 && r.through && p.planks[(size_t)A].rec.holes.size() == 1 && p.planks[(size_t)Cb].rec.holes.size() == 1,
+              "5.56 at the A-C crossing: through A, then C (%d boards, holes %zu %zu)", r.boards,
+              p.planks[(size_t)A].rec.holes.size(), p.planks[(size_t)Cb].rec.holes.size());
+        CHECK(std::fabs(r.kept - kThroughKept * kThroughKept) < 1e-3f && p.pieces[(size_t)Cb].hp < p.pieces[(size_t)Cb].hpMax,
+              "the second board takes what the first left (kept %.2f)", r.kept);
+        CHECK(p.planks[(size_t)A].rec.OpenCells() >= 1 && p.planks[(size_t)A].rec.OpenCells() <= 2,
+              "a 5.56 opens about one 5 cm square (%d)", p.planks[(size_t)A].rec.OpenCells());
+        // the same line again: A's spot is open, so it passes A with no loss and holes C again
+        BoardsRoundResult r2 = BoardsRound(p, pc, dx, R556());
+        CHECK(r2.boards <= 1 && p.planks[(size_t)A].rec.holes.size() == 1, "into A's hole: no new hole in A (%d)", r2.boards);
+        Planks q = ground;
+        BoardsRoundResult s = BoardsRound(q, pc, dx, R9());
+        CHECK(s.boards == 1 && !s.through && q.planks[(size_t)Cb].rec.holes.empty() && q.planks[(size_t)Cb].rec.version == 0,
+              "a 9mm stops in A; C untouched (%d)", s.boards);
+    }
+    // a .50 opens a small ragged hole (about five squares), not a 30 cm one
+    {
+        Planks p = ground;
+        const float pb[3] = {-10.f, 60.f, 32.5f};
+        BoardsRound(p, pb, dx, R50());
+        const int o = p.planks[(size_t)B].rec.OpenCells();
+        CHECK(o >= 4 && o <= 9, "a .50: %d squares of 5 cm", o);
+    }
+    // health: 5.56 rounds spread along B, each in fresh wood: 8 leave it standing, the 9th blows it off; D, hung only on
+    // B, falls with it (lost its way down, not broken)
+    {
+        Planks p = ground;
+        int n = 0;
+        std::vector<int> drop;
+        for (; n < 12 && drop.empty(); ++n)
+        {
+            const float pr[3] = {-10.f, -80.f + 12.f * n, 33.f};  // B's middle row, 12 units apart, clear of D (y -35..-5 is D)
+            const float* use = (pr[1] > -38.f && pr[1] < -2.f) ? nullptr : pr;
+            if (!use)
+                continue;
+            BoardsRound(p, use, dx, R556());
+            drop = PlankStep(p);
+        }
+        int hits = 0;
+        for (int i = 0; i < n; ++i)
+            hits += !(-80.f + 12.f * i > -38.f && -80.f + 12.f * i < -2.f);
+        CHECK(hits == 9 && p.pieces[(size_t)B].broken && p.pieces[(size_t)B].fallen, "B blown off by its 9th 5.56 (%d)", hits);
+        CHECK(drop.size() == 2 && p.pieces[(size_t)D].fallen && !p.pieces[(size_t)D].broken, "D falls with B (%zu)", drop.size());
+        CHECK(p.planks[(size_t)B].fallen && !p.planks[(size_t)A].fallen, "B is down, A stands");
+    }
+    // cut apart: a column of 5.56 rounds across B at y -40 cuts it in two; the long part (over C, holding D) stands, the
+    // short end touches nothing and falls
+    {
+        Planks p = ground;
+        const Board& Bb = p.planks[(size_t)B];
+        for (int j = 0; j < Bb.rec.nv; ++j)
+        {
+            const float l[3] = {0.f, Bb.rec.v0 + (j + 0.5f) * kCell, 0.f};
+            float q[3];
+            Bb.FromLocal(l, q);
+            const float pr[3] = {-10.f, -40.f, q[2]};
+            BoardsRound(p, pr, dx, R556());
+        }
+        const float hpBefore = p.pieces[(size_t)B].hp;
+        int split = 0, blown = 0;
+        std::vector<int> drop = PlankStep(p, true, &split, &blown);
+        CHECK(split == 1 && p.pieces.size() == 5, "B cut in two (%d, %zu pieces)", split, p.pieces.size());
+        int keepI = -1, goneI = -1;
+        for (size_t i = 0; i < p.pieces.size(); ++i)
+            if (p.pieces[i].board == B)
+                (PieceBounds(p.planks[(size_t)B], p.pieces[i]).c[1] > -40.f ? keepI : goneI) = (int)i;
+        CHECK(keepI >= 0 && goneI >= 0, "a piece each side of the cut");
+        if (keepI >= 0 && goneI >= 0)
+        {
+            const BoardPiece &K = p.pieces[(size_t)keepI], &G = p.pieces[(size_t)goneI];
+            CHECK(!K.fallen && G.fallen && !G.broken && !p.pieces[(size_t)D].fallen && blown == 0 && drop.size() == 1,
+                  "the long part stands and holds D; the short end falls (%zu)", drop.size());
+            CHECK(std::fabs(K.hp + G.hp - hpBefore) < 0.5f && K.hp > G.hp, "health shared by size (%.0f + %.0f of %.0f)", K.hp, G.hp,
+                  hpBefore);
+            // what stands of B: nothing left of y -38 (the fallen part's squares and the cut are gone)
+            const Mesh st = StandingBoards(p.planks, *p.mesh, 0, m, true, true);
+            int bad = 0, onB = 0;
+            for (size_t t = 0; t < st.Tris(); ++t)
+            {
+                float c[3] = {0, 0, 0};
+                for (int k = 0; k < 3; ++k)
+                    for (int x = 0; x < 3; ++x)
+                        c[x] += st.v[st.idx[3 * t + (size_t)k]].p[x] / 3.f;
+                const float x = p.planks[(size_t)B].Along(c, 0);  // along B: inside the fallen part's span (less its ragged edge)
+                if (c[0] < 0.f && c[2] > 25.f && c[2] < 40.f)
+                    ++onB, bad += x > G.x0 && x < G.x1 - 1.f;
+            }
+            CHECK(onB > 0 && bad == 0, "B's standing triangles are all past the cut (%d of %d)", bad, onB);
+            const Mesh pm = PieceMesh(p.planks[(size_t)B], G, *p.mesh, 0, true, true);
+            float xin = 0;  // how far past the fallen part's span its own mesh reaches (along B)
+            for (const Vtx& v : pm.v)
+                xin = std::max(xin, std::max(G.x0 - p.planks[(size_t)B].Along(v.p, 0), p.planks[(size_t)B].Along(v.p, 0) - G.x1));
+            CHECK(pm.Tris() > 0 && xin < 0.5f, "the fallen part's own mesh is its span (%zu tris, %.2f past)", pm.Tris(), xin);
+        }
+    }
+    // splinters: a cut one square from B's end leaves a part too small to keep: no new piece, its squares open
+    {
+        Planks p = ground;
+        Board& Bb = p.planks[(size_t)B];
+        const int i = Bb.rec.nu - 2;
+        for (int j = 0; j < Bb.rec.nv; ++j)
+            Bb.rec.state[(size_t)Bb.rec.Index(i, j)] = kOpen;
+        ++Bb.rec.version;
+        PlankStep(p);
+        int open = 0;
+        for (int j = 0; j < Bb.rec.nv; ++j)
+            open += Bb.rec.state[(size_t)Bb.rec.Index(Bb.rec.nu - 1, j)] != kSolid;
+        CHECK(p.pieces.size() == 4 && open == Bb.rec.nv && !p.pieces[(size_t)B].fallen, "a sliver off B's end goes as splinters (%zu, %d)",
+              p.pieces.size(), open);
+    }
+    // a sledgehammer (24 damage) on A from the front: a 30 cm hole snaps it there; both parts stand on the ground
+    {
+        Planks p = ground;
+        const Swing sw = MeleeSwing(2, 24.f, false);
+        const float pa[3] = {2.5f, 50.f, 7.5f}, n[3] = {1, 0, 0};
+        const int hit = BoardsSwing(p, pa, n, sw, 24.f);
+        CHECK(hit == A, "the swing lands on A, through the front layer's gap (%d)", hit);
+        int split = 0;
+        PlankStep(p, true, &split);
+        int parts = 0, standing = 0;
+        for (const BoardPiece& q : p.pieces)
+            if (q.board == A)
+                ++parts, standing += !q.fallen && q.ground;
+        CHECK(split == 1 && parts == 2 && standing == 2, "A snaps in two, both parts on the ground (%d %d)", parts, standing);
+        float hpA = 0;
+        for (const BoardPiece& q : p.pieces)
+            if (q.board == A)
+                hpA += q.hp;
+        CHECK(std::fabs(ground.pieces[(size_t)A].hp - hpA - 24.f * kMeleeDamageMul) < 0.5f, "the swing took 24 x %.1f of A's health", kMeleeDamageMul);
+    }
+    // the follow-through: a sledgehammer strikes only the board it hits; a super sledge (two-handed, 70) that one and
+    // the two nearest it (within 60 cm), each the same bite and damage
+    {
+        Planks p = ground;
+        const float pa[3] = {2.5f, 50.f, 7.5f}, n[3] = {1, 0, 0};
+        std::vector<int> one, three;
+        CHECK(SwingFollow(p.rules, 2, 24.f) == 0 && SwingFollow(p.rules, 2, 70.f) == 2 && SwingFollow(p.rules, 0, 80.f) == 0 &&
+                  SwingFollow(p.rules, 1, 70.f) == 0,
+              "follow-through: two-handed from 70 damage only (sledgehammer 0, super sledge 2, fists and one-handed 0)");
+        BoardsSwing(p, pa, n, MeleeSwing(2, 24.f, false), 24.f, true, SwingFollow(p.rules, 2, 24.f), &one);
+        Planks q = ground;
+        const int hit = BoardsSwing(q, pa, n, MeleeSwing(2, 70.f, false), 70.f, true, SwingFollow(q.rules, 2, 70.f), &three);
+        std::vector<int> sorted = three;
+        std::sort(sorted.begin(), sorted.end());
+        CHECK(one.size() == 1 && three.size() == 3 && hit == A && three[0] == A &&
+                  std::unique(sorted.begin(), sorted.end()) == sorted.end(),
+              "a sledgehammer strikes 1 board, a super sledge 3 different ones (%zu, %zu)", one.size(), three.size());
+        PlankStep(q);
+        int blown = 0;
+        for (int i : three)
+            blown += q.pieces[(size_t)i].broken || q.pieces[(size_t)i].hp < q.pieces[(size_t)i].hpMax - 200.f;
+        CHECK(blown == 3, "each of the three took the super sledge's 245 (%d)", blown);
+    }
+    // a frag grenade (0.25 kg) 1.5 m in front of D: D (49 health) is blown off; B, C and A stand
+    {
+        Planks p = ground;
+        const float c[3] = {2.f + 105.f, -20.f, 32.5f};
+        float most = 0;
+        BoardsBlast(p, c, 0.25f, 0.f, &most);
+        std::vector<int> drop = PlankStep(p);
+        CHECK(p.pieces[(size_t)D].broken && !p.pieces[(size_t)B].fallen && !p.pieces[(size_t)A].fallen && !p.pieces[(size_t)Cb].fallen,
+              "frag at 1.5 m: D blown off, the rest stands (most %.0f)", most);
+        CHECK(p.pieces[(size_t)D].push[0] < -0.9f, "D pushed away from the blast (%.2f)", p.pieces[(size_t)D].push[0]);
+        Planks q = ground;
+        const float c2[3] = {2.f + 50.f, 0.f, 32.5f};  // 0.7 m in front of B's middle
+        BoardsBlast(q, c2, 0.25f);
+        PlankStep(q);
+        CHECK(q.pieces[(size_t)B].broken, "frag at 0.7 m: B blown off (%.0f left)", q.pieces[(size_t)B].hp);
+        // patch 17's wood radius (1.0: every square within it opens): a frag 3 m off with a radius reaching the whole
+        // model blows every board off whole, none in splinters
+        Planks w = ground;
+        const float c3[3] = {2.f + 210.f, 0.f, 32.5f};
+        const int n3 = BoardsBlast(w, c3, 0.25f, 400.f);
+        std::vector<int> d3 = PlankStep(w);
+        int whole = 0;
+        for (const BoardPiece& P : w.pieces)
+            whole += P.broken;  // each its own whole board (4 pieces: none split)
+        CHECK(n3 == 0 && d3.size() == 4 && whole == 4 && w.pieces.size() == 4,
+              "within the wood radius: all 4 blown off whole (%d opened, %zu fell, %d whole, %zu pieces)", n3, d3.size(), whole,
+              w.pieces.size());
+    }
+    // C broken instead: B and D lose their only way down; A stays. A broken: C holds B and D.
+    {
+        Planks p = ground;
+        p.pieces[(size_t)Cb].hp = 0;
+        std::vector<int> d2 = PlankStep(p);
+        CHECK(d2.size() == 3 && !p.pieces[(size_t)A].fallen, "C gone: B and D fall with it, A stays (%zu)", d2.size());
+        Planks q = ground;
+        q.pieces[(size_t)A].hp = -1;
+        CHECK(PlankStep(q).size() == 1, "A gone: C stands on the ground and holds B and D");
+    }
+    // Q19 (the creator, 21 Dec: a barricade boards a door closed): with no collapse, C gone drops C alone; B and D stay
+    {
+        Planks p = ground;
+        p.rules.collapse = false;
+        p.pieces[(size_t)Cb].hp = 0;
+        std::vector<int> d = PlankStep(p);
+        CHECK(d.size() == 1 && d[0] == Cb && !p.pieces[(size_t)B].fallen && !p.pieces[(size_t)D].fallen,
+              "no collapse: C blown off alone, B and D stay (%zu)", d.size());
+    }
+    // strict ground (Q17's other reading, 1 unit): only C; break it and all of A, B, D fall
+    {
+        Planks p = base;
+        CHECK(SetGround(p, 0.f, 1.f, 1.f) == 1, "strictly on the ground: only C");
+        p.pieces[(size_t)Cb].hp = 0;
+        CHECK(PlankStep(p).size() == 4, "strict: C gone, the rest falls");
+    }
+    // not a board model: one closed box
+    Mesh one;
+    const float ay[3] = {0, 1, 0}, az[3] = {0, 0, 1};
+    const float c0[3] = {0, 0, 0}, h0[3] = {60.f, 40.f, 2.f};
+    AddBox(one, c0, ay, az, h0);
+    Bounds(one, lo, hi);
+    MakeFrame(lo, hi, f);
+    CHECK(!FindPlanks({&one}, f).Ok(), "a single slab is not built of boards");
+}
+
+
+// A closed box along any three axes (a2 = a0 x a1), half sizes h.
+static void AddBox3(nvd::Mesh& m, const float* c, const float* a0, const float* a1, const float* h)
+{
+    const float a2[3] = {a0[1] * a1[2] - a0[2] * a1[1], a0[2] * a1[0] - a0[0] * a1[2], a0[0] * a1[1] - a0[1] * a1[0]};
+    const uint32_t base = (uint32_t)m.v.size();
+    for (int i = 0; i < 8; ++i)
+    {
+        nvd::Vtx v{};
+        const float sx = (i & 1) ? 1.f : -1.f, sy = (i & 2) ? 1.f : -1.f, sz = (i & 4) ? 1.f : -1.f;
+        for (int k = 0; k < 3; ++k)
+            v.p[k] = c[k] + sx * h[0] * a0[k] + sy * h[1] * a1[k] + sz * h[2] * a2[k];
+        m.v.push_back(v);
+    }
+    const int f[12][3] = {{0, 1, 3}, {0, 3, 2}, {4, 6, 7}, {4, 7, 5}, {0, 4, 5}, {0, 5, 1},
+                          {2, 3, 7}, {2, 7, 6}, {0, 2, 6}, {0, 6, 4}, {1, 5, 7}, {1, 7, 3}};
+    for (auto& t : f)
+        for (int k = 0; k < 3; ++k)
+            m.idx.push_back(base + (uint32_t)t[k]);
+}
+
+// Q23 (21 Dec): a small made-up shack: a deck of 3 planks lying flat, 4 posts standing on it, a corrugated roof on the
+// posts, a flat wall sheet standing on the left plank
+static void TestShack()
+{
+    using namespace nvd;
+    std::vector<Mesh> ms(1);
+    Mesh& m = ms[0];
+    const float ax[3] = {1, 0, 0}, ay[3] = {0, 1, 0}, az[3] = {0, 0, 1};
+    for (float x : {-30.f, 0.f, 30.f})
+    {
+        const float c[3] = {x, 0, 0}, h[3] = {200.f, 13.f, 3.5f};
+        AddBox3(m, c, ay, ax, h);
+    }
+    for (float x : {-30.f, 30.f})
+        for (float y : {-150.f, 150.f})
+        {
+            const float c[3] = {x, y, 73.5f}, h[3] = {70.f, 5.f, 5.f};
+            AddBox3(m, c, az, ax, h);
+        }
+    auto quad = [&](const float* A, const float* B, const float* C, const float* D) {
+        const uint32_t b = (uint32_t)m.v.size();
+        for (const float* q : {A, B, C, D})
+        {
+            Vtx v{};
+            std::copy(q, q + 3, v.p);
+            v.n[2] = 1;
+            m.v.push_back(v);
+        }
+        for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u})
+            m.idx.push_back(b + i);
+    };
+    // the roof: a zigzag 5 units deep over x -50..50, y -170..170, its lowest ridges on the posts' tops (143.5)
+    for (int i = 0; i < 4; ++i)
+    {
+        const float x0 = -50.f + 25.f * i, x1 = x0 + 25.f, z0 = (i % 2) ? 148.5f : 143.5f, z1 = (i % 2) ? 143.5f : 148.5f;
+        const float A[3] = {x0, -170, z0}, B[3] = {x1, -170, z1}, C[3] = {x1, 170, z1}, D[3] = {x0, 170, z0};
+        quad(A, B, C, D);
+    }
+    {
+        const float A[3] = {-40, -100, 3.5f}, B[3] = {-40, 100, 3.5f}, C[3] = {-40, 100, 140}, D[3] = {-40, -100, 140};
+        quad(A, B, C, D);
+    }
+    BoardRules r;
+    r.health = kShackBoardHealth, r.sheetRoundMul = kShackSheetRound, r.blastPerKg = kShackBlastPerKg, r.collapse = true;
+    const float up[3] = {0, 0, 1};
+    Planks pl = FindShack({&m}, up, 500.f, 3, r, ShackRules(), Units(kShackGroundCm));
+    CHECK(pl.Ok() && pl.planks.size() == 9 && Sheets(pl) == 2, "shack: 9 pieces, 2 sheets (%zu, %d)", pl.planks.size(), Sheets(pl));
+    CHECK(pl.Ground() == 3, "shack: the 3 deck planks are its ground, not the wall or posts on them (%d)", pl.Ground());
+    {
+        Planks q = pl;
+        CHECK(Unsupported(q).empty(), "shack: whole, everything is held");
+    }
+    int left = -1, wall = -1, roof = -1;
+    for (size_t b = 0; b < pl.planks.size(); ++b)
+    {
+        const Board& B = pl.planks[b];
+        if (!B.sheet && pl.pieces[b].ground && B.c[0] < -20)
+            left = (int)b;
+        if (B.sheet && B.c[2] > 100)
+            roof = (int)b;
+        if (B.sheet && B.c[2] < 100)
+            wall = (int)b;
+    }
+    CHECK(left >= 0 && wall >= 0 && roof >= 0, "shack: found the left plank, the wall and the roof");
+    if (left < 0 || wall < 0 || roof < 0)
+        return;
+    // the left plank broken: the wall and the two posts on it fall; the roof stays on the right posts
+    {
+        Planks q = pl;
+        q.rules.collapseShare = 0;
+        q.pieces[(size_t)left].hp = 0;
+        std::vector<int> d = PlankStep(q);
+        CHECK(d.size() == 4 && q.pieces[(size_t)wall].fallen && !q.pieces[(size_t)roof].fallen,
+              "shack: left plank gone, the wall and its 2 posts fall with it, the roof stays (%zu)", d.size());
+    }
+    // propped together: with fCollapseShare 0.4 that loss (the wall and 2 posts, about half of what stood) brings the
+    // rest down; the other deck planks stay
+    {
+        Planks q = pl;
+        q.rules.collapseShare = 0.4f;
+        q.pieces[(size_t)left].hp = 0;
+        std::vector<int> d = PlankStep(q);
+        CHECK(d.size() == 7 && q.pieces[(size_t)roof].fallen && q.Standing() == 2,
+              "shack: propped together, the rest falls too; 2 deck planks stay (%zu, %d)", d.size(), q.Standing());
+    }
+    // a 5.56 round (1,800 J) through the wall: sheet metal, it goes through and takes 0.3 of a round's damage
+    {
+        Planks q = pl;
+        Round rd;
+        rd.cls = 3, rd.energy = 1800.f, rd.pellets = 1;
+        const float p[3] = {-80, 0, 60}, d[3] = {1, 0, 0};
+        BoardsRoundResult br = BoardsRound(q, p, d, rd, -1, 60.f);
+        const float want = kRoundDamage * std::sqrt(1800.f) * kShackSheetRound;
+        CHECK(br.boards == 1 && br.first == wall && br.through && std::fabs(br.damage - want) < 0.5f,
+              "shack: 5.56 through the wall sheet, %.1f damage (want %.1f)", br.damage, want);
+    }
+    // a sledgehammer (24 x 3.5) twice at one spot of the wall: both land (no hole), the wall is knocked off
+    {
+        Planks q = pl;
+        Swing sw;
+        sw.t = 0, sw.woodCm = 30.f;
+        const float p[3] = {-40, 0, 60}, n[3] = {-1, 0, 0};
+        const int a = BoardsSwing(q, p, n, sw, 24.f), b = BoardsSwing(q, p, n, sw, 24.f);
+        CHECK(a == wall && b == wall && q.pieces[(size_t)wall].hp <= 0 && q.planks[(size_t)wall].rec.holes.empty(),
+              "shack: a sledgehammer twice at one spot of a sheet: both land, no hole, knocked off (%d %d, %.0f left)", a, b,
+              q.pieces[(size_t)wall].hp);
+    }
+    // a frag (0.24 kg) 1 m from the wall blows it off
+    {
+        Planks q = pl;
+        const float c[3] = {-40.f - kUnitsPerM, 0, 60};
+        BoardsBlast(q, c, 0.24f);
+        CHECK(q.pieces[(size_t)wall].hp <= 0, "shack: a frag 1 m off blows the wall off (%.0f left)", q.pieces[(size_t)wall].hp);
+    }
+    // Q24: fallen pieces stay wood and metal. The left plank knocked off lies loose: rounds hole it and go through,
+    // its mesh is cut by its holes, it breaks in parts once out of health; a blast takes its health too.
+    {
+        Planks q = pl;
+        q.rules.collapseShare = 0;
+        q.pieces[(size_t)left].hp = 0;
+        PlankStep(q);
+        BoardMeshes bm = *q.mesh;
+        Loose l = MakeLoose(q.planks[(size_t)left], q.pieces[(size_t)left]);
+        const Mesh m0 = LooseMesh(l, bm, 0, true, true);
+        CHECK(l.P.hp > 0 && !m0.idx.empty(), "loose: the knocked-off plank lies with health %.0f and %d triangles", l.P.hp,
+              (int)m0.Tris());
+        Round rd;
+        rd.cls = 3, rd.energy = 1800.f, rd.pellets = 1;
+        const float hp0 = l.P.hp;
+        const float p[3] = {-30, 40, 40}, d[3] = {0, 0, -1};
+        LooseRoundResult a = LooseRound(l, p, d, rd, q.rules);
+        const Mesh m1 = LooseMesh(l, bm, 0, true, true);
+        CHECK(a.struck && a.through && a.holed && l.P.hp < hp0 && m1.Tris() > m0.Tris(),
+              "loose: 5.56 down through the plank: struck, through, holed (%d -> %d triangles), %.0f -> %.0f health",
+              (int)m0.Tris(), (int)m1.Tris(), hp0, l.P.hp);
+        LooseRoundResult b = LooseRound(l, p, d, rd, q.rules);
+        CHECK(!b.struck && b.through, "loose: a second round down the same hole passes, losing nothing");
+        const float off[3] = {-30, 400, 40};
+        LooseRoundResult c = LooseRound(l, off, d, rd, q.rules);
+        CHECK(!c.struck, "loose: a round past its end misses it");
+        Loose f = l;
+        const float bc[3] = {-30.f, 0, 3.5f + kUnitsPerM};
+        LooseBlast(f, bc, 0.24f, q.rules);
+        CHECK(f.P.hp <= 0 && f.P.push[2] < -0.9f, "loose: a frag 1 m over it takes its health (%.0f), its push is down", f.P.hp);
+        std::vector<Loose> parts = LooseBreak(f);
+        float len = 0;
+        bool inside = true;
+        for (const Loose& x : parts)
+        {
+            len += x.P.x1 - x.P.x0;
+            inside = inside && x.P.x0 >= f.P.x0 - 0.01f && x.P.x1 <= f.P.x1 + 0.01f && x.P.hp > 0 && !x.P.cells.empty();
+        }
+        CHECK(parts.size() == 3 && inside && len > 0.9f * (f.P.x1 - f.P.x0),
+              "loose: a 4 m plank out of health breaks in 3 parts along it (%zu, %.0f of %.0f units)", parts.size(), len,
+              f.P.x1 - f.P.x0);
+        int tris = 0;
+        for (const Loose& x : parts)
+            tris += LooseMesh(x, bm, 0, true, true).Tris();
+        CHECK(tris > 0, "loose: its parts have their triangles (%d)", tris);
+        // broken again and again, parts end as splinters within a few breaks
+        std::vector<Loose> gen = parts;
+        int gens = 0;
+        size_t most = gen.size();
+        while (!gen.empty() && gens < 10)
+        {
+            std::vector<Loose> next;
+            for (const Loose& x : gen)
+                for (const Loose& z : LooseBreak(x))
+                    next.push_back(z);
+            gen = next, ++gens, most = std::max(most, gen.size());
+        }
+        CHECK(gen.empty() && gens <= 4 && most <= 20, "loose: broken again and again it ends as splinters (%d breaks, %zu bodies at most)",
+              gens, most);
+    }
+}
+
+// Q26 stretch (core/dents.h): a dent deepens where it is struck again; the mesh splits around it and moves only inside it
+static void TestDents()
+{
+    std::vector<Dent> ds;
+    AddDent(ds, 0, 0, 30, 10, 40, 1.f);
+    AddDent(ds, 5, 0, 30, 10, 40, 1.f);  // near: deepens
+    CHECK(ds.size() == 1 && std::fabs(ds[0].depth - 20) < 1e-3f, "dents: a second swing near deepens (%zu, %.1f)", ds.size(),
+          ds.size() ? ds[0].depth : 0.f);
+    AddDent(ds, 0, 0, 30, 30, 40, 1.f);
+    CHECK(std::fabs(ds[0].depth - 40) < 1e-3f, "dents: depth capped (%.1f)", ds[0].depth);
+    AddDent(ds, 200, 0, 30, 10, 40, -1.f);
+    CHECK(ds.size() == 2 && ds[1].depth < 0, "dents: a far swing makes a new dent, its own side");
+    // a flat 400 x 400 quad (two triangles), facing +z, dented at its middle
+    Mesh m;
+    m.v.resize(4);
+    const float xy[4][2] = {{-200, -200}, {200, -200}, {200, 200}, {-200, 200}};
+    for (int i = 0; i < 4; ++i)
+        m.v[(size_t)i].p[0] = xy[i][0], m.v[(size_t)i].p[1] = xy[i][1], m.v[(size_t)i].uv[0] = xy[i][0] / 400.f + 0.5f;
+    m.idx = {0, 1, 2, 0, 2, 3};
+    std::vector<Dent> one(1);
+    one[0].r = 60, one[0].depth = -15;
+    Mesh d = DentMesh(m, one);
+    float low = 0, far = 0;
+    bool tilted = false, uvok = true;
+    for (const Vtx& v : d.v)
+    {
+        low = std::min(low, v.p[2]);
+        if (std::hypot(v.p[0], v.p[1]) >= 60.f)
+            far = std::max(far, std::fabs(v.p[2]));
+        tilted |= std::fabs(v.n[0]) > 0.05f;
+        uvok &= std::fabs(v.uv[0] - (v.p[0] / 400.f + 0.5f)) < 1e-3f;
+    }
+    CHECK(d.Tris() > 50, "dents: the quad split around the dent (%zu triangles)", d.Tris());
+    CHECK(low < -12.f && low >= -15.01f, "dents: its middle pressed in (%.1f)", low);
+    CHECK(far < 1e-4f, "dents: nothing moves past its radius (%.4f)", far);
+    CHECK(tilted && uvok, "dents: normals tilted by the slope, texture kept");
+    CHECK(DentMesh(m, {}).Tris() == 2, "dents: none, the mesh as it was");
+}
+
+// Q26 (core/rv.h): a blast obliterates a piece above obliterateKPa; an RV's panels aren't blown off by the wood radius
+static void TestObliterate()
+{
+    Planks pl;
+    pl.solid = true, pl.rv = true;
+    pl.rules.collapse = false, pl.rules.obliterateKPa = 1500.f, pl.rules.blastPerKg = 2250.f;
+    for (int b = 0; b < 2; ++b)
+    {
+        Board B;
+        B.h[0] = 100, B.h[1] = 60, B.h[2] = 1, B.sheet = true;
+        B.c[0] = b * 400.f;
+        Frame bf;
+        bf.k = 2, bf.u = 0, bf.v = 1;
+        for (int ax = 0; ax < 3; ++ax)
+            bf.lo[ax] = -kBoardScale * B.h[ax], bf.hi[ax] = kBoardScale * B.h[ax];
+        InitPanel(B.rec, bf, BoardSheet(), 3u + (uint32_t)b);
+        pl.planks.push_back(B);
+        BoardPiece p;
+        p.board = b;
+        for (int c = 0; c < (int)B.rec.state.size(); ++c)
+            p.cells.push_back(c);
+        PieceSpan(pl.planks.back(), p);
+        p.hp = p.hpMax = 300;
+        pl.pieces.push_back(p);
+    }
+    {
+        // a round through the first panel goes on from just past it (its box), not the whole object's thickness
+        const float st[3] = {0, 0, -50}, dd[3] = {0, 0, 1};
+        Round rd;
+        rd.energy = 1767, rd.cls = 3;
+        Planks q = pl;
+        const BoardsRoundResult br = BoardsRound(q, st, dd, rd);
+        CHECK(br.boards == 1 && br.exit > 50.f && br.exit < 53.f, "rounds: it goes on from past the panel it met (%d, exit %.1f)",
+              br.boards, br.exit);
+    }
+    const float c[3] = {0, 0, 10};  // 14 cm off the first panel; the second 3 m+ away
+    BoardsBlast(pl, c, 1.5f, 1e4f);
+    CHECK(pl.obliterated == 1 && pl.pieces[0].fallen && pl.pieces[0].splinters && pl.planks[0].fallen,
+          "obliterate: a missile on a panel leaves nothing of it (%d)", pl.obliterated);
+    CHECK(!pl.pieces[1].fallen && pl.pieces[1].hp > 0, "obliterate: the panel 3 m away stands (the wood radius doesn't apply)");
+    std::vector<int> d = PlankStep(pl);
+    CHECK(d.empty(), "obliterate: nothing to drop as a body (%zu)", d.size());
+    {
+        // a fallen sheet (the second panel, down) in a Fat Man's blast: obliterated near (nearest point over 1500 kPa, or all
+        // of it over the vehicle wipe's 360 kPa), only damaged and broken in two far off (21 Dec: 3 Fat Man shots
+        // left the RV sheets already down lying in the camp)
+        Loose l = MakeLoose(pl.planks[1], pl.pieces[1]);
+        l.P.hp = 150;
+        const float near5[3] = {400.f, 0.f, 3.5f * kUnitsPerM}, far12[3] = {400.f, 0.f, 12.f * kUnitsPerM};
+        Loose a = l, b = l, w = l;
+        LooseBlast(a, near5, 100.f, pl.rules);
+        CHECK(a.obliterated && a.P.hp < 0, "obliterate: a Fat Man 3.5 m off a fallen sheet leaves nothing of it");
+        LooseBlast(w, far12, 100.f, pl.rules, 360.f);
+        LooseBlast(b, far12, 100.f, pl.rules);
+        CHECK(!b.obliterated && !w.obliterated, "obliterate: at 12 m a fallen sheet is not obliterated");
+        const float at7[3] = {400.f, 0.f, 6.5f * kUnitsPerM};
+        Loose v = l, s7 = l;
+        LooseBlast(v, at7, 100.f, pl.rules, 360.f);
+        LooseBlast(s7, at7, 100.f, pl.rules);
+        CHECK(v.obliterated && !s7.obliterated, "obliterate: at 6.5 m a vehicle's fallen sheet goes in a wiping blast (%d), a board's doesn't (%d)",
+              (int)v.obliterated, (int)s7.obliterated);
+        Loose f = l;
+        const float frag[3] = {400.f, 0.f, 1.f * kUnitsPerM};
+        LooseBlast(f, frag, 0.25f, pl.rules, 360.f);
+        CHECK(!f.obliterated, "obliterate: a frag 1 m off a fallen sheet's middle doesn't obliterate it (as a standing one)");
+    }
+}
+
+// Q34: a panel longer than 4.8 m (a boxcar's side: one 8 m sheet) is cut across into lengths of about 2.7 m
+static void TestSplitBig()
+{
+    auto quad = [](Mesh& m, float x0, float x1, float y, float z0, float z1, bool flip) {
+        const uint32_t at = (uint32_t)m.v.size();
+        for (int k = 0; k < 4; ++k)
+        {
+            Vtx v;
+            v.p[0] = k == 1 || k == 2 ? x1 : x0, v.p[1] = y, v.p[2] = k >= 2 ? z1 : z0;
+            v.n[0] = 0, v.n[1] = flip ? -1.f : 1.f, v.n[2] = 0;
+            m.v.push_back(v);
+        }
+        for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u})
+            m.idx.push_back(at + (flip ? (i == 1 ? 2 : i == 2 ? 1 : i) : i));
+    };
+    const float L = Units(800.f), H = Units(350.f);
+    Mesh side;
+    quad(side, 0, L, 0, 0, H, false), quad(side, Units(3.f), L - Units(3.f), Units(5.f), 0, H, true);  // outside and inside face
+    quad(side, 0, Units(300.f), Units(200.f), 0, H, false);                                             // 3 m: left as it is
+    quad(side, 0, L, Units(300.f), 0, Units(20.f), false);                                              // a belt: its own rule
+    int cut = 0;
+    const std::vector<Mesh> out = SplitBig({&side}, &cut);
+    CHECK(cut == 2, "split: the long sheet's two faces are cut, nothing else (%d)", cut);
+    const std::vector<const Mesh*> op = {&out[0]};
+    const auto parts = rv_detail::UnweldedParts(op);
+    CHECK(parts.size() == 3 + 3 + 2, "split: three lengths a face (%zu parts)", parts.size());
+    float longest = 0, before = 0, after = 0;
+    std::vector<int> all;
+    for (int t = 0; t < (int)side.Tris(); ++t)
+        all.push_back(t);
+    before = rv_detail::Area(side, all);
+    for (const auto& q : parts)
+    {
+        const Board b = shack_detail::PartBox(out[0], q.second);
+        after += rv_detail::Area(out[0], q.second);
+        if (Cm(2 * b.h[1]) > 100.f)
+            longest = std::max(longest, Cm(2 * b.h[0]));
+    }
+    CHECK(longest <= 360.f, "split: no sheet over 3.6 m (%.0f cm)", longest);
+    CHECK(std::fabs(after - before) < 1e-3f * before, "split: no metal lost (%.1f of %.1f)", after, before);
+    const float up[3] = {0, 0, 1};
+    BoardRules r;
+    r.collapse = false;
+    const Planks pl = FindRV({&side}, up, 1u, r, RVRules());
+    int sheets = 0;
+    for (const Board& b : pl.planks)
+        sheets += !b.frame && std::fabs(b.c[1]) < Units(10.f) && Cm(2 * b.h[1]) > 100.f;
+    CHECK(sheets == 3, "split: an inside face goes with its outside's lengths (%d sheets)", sheets);
+}
+
+// Q34: a sheet's open edges are folded inward, so it shows from the side
+static void TestLips()
+{
+    auto sheet = [](Mesh& m, float x0, float x1, float z1, bool back) {
+        const uint32_t at = (uint32_t)m.v.size();
+        for (int k = 0; k < 4; ++k)
+        {
+            Vtx v;
+            v.p[0] = k == 1 || k == 2 ? x1 : x0, v.p[1] = 0, v.p[2] = k >= 2 ? z1 : 0;
+            v.n[0] = 0, v.n[1] = back ? 1.f : -1.f, v.n[2] = 0;  // faces -y
+            m.v.push_back(v);
+        }
+        for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u})
+            m.idx.push_back(at + (back ? (i == 1 ? 2 : i == 2 ? 1 : i) : i));
+    };
+    Mesh one;
+    one.hasN = true;
+    sheet(one, 0, 100, 100, false);
+    Mesh a = one;
+    CHECK(AddLips(a, std::vector<float>(2, 1.75f)) == 4 && a.Tris() == 2 + 16, "lips: a sheet's four edges, not its diagonal (%zu tris)", a.Tris());
+    float lo[3], hi[3];
+    Bounds(a, lo, hi);
+    CHECK(std::fabs(lo[1]) < 1e-4f && std::fabs(hi[1] - 1.75f) < 1e-3f && lo[0] > -1e-3f && hi[0] < 100.001f, "lips: turned to its back, its face and outline as they were (%.2f to %.2f)", lo[1], hi[1]);
+    bool out = true;
+    int faceOut = 0;
+    for (size_t t = 2; t < a.Tris(); ++t)
+    {
+        const Vtx &A = a.v[a.idx[3 * t]], &B = a.v[a.idx[3 * t + 1]], &C = a.v[a.idx[3 * t + 2]];
+        const float u[3] = {B.p[0] - A.p[0], B.p[1] - A.p[1], B.p[2] - A.p[2]}, w[3] = {C.p[0] - A.p[0], C.p[1] - A.p[1], C.p[2] - A.p[2]};
+        const float n[3] = {u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
+        out = out && n[0] * A.n[0] + n[1] * A.n[1] + n[2] * A.n[2] > 0;
+        faceOut += (A.p[0] - 50) * A.n[0] + (A.p[2] - 50) * A.n[2] > 0;
+    }
+    CHECK(out && faceOut == 8, "lips: wound as their normals say, half of them facing out (%d)", faceOut);
+    Mesh two = one;
+    sheet(two, 100, 200, 100, false);
+    CHECK(AddLips(two, std::vector<float>(4, 1.75f)) == 6, "lips: none where the next sheet joins");
+    Mesh both = one;
+    sheet(both, 0, 100, 100, true);
+    CHECK(AddLips(both, std::vector<float>(4, 1.75f)) >= 4, "lips: a sheet with its back in the same place has them too");
+    Mesh rest = one;
+    sheet(rest, 100, 200, 100, false);
+    CHECK(AddLips(rest, std::vector<float>{1.75f, 1.75f, 0, 0}) == 3, "lips: only the sheet's, none along the frame it joins");
+    Mesh small;
+    small.hasN = true;
+    sheet(small, 0, 8, 8, false);
+    CHECK(AddLips(small, std::vector<float>(2, 1.75f)) == 0, "lips: a card (a rivet plate) gets none");
+    Mesh off = one;
+    CHECK(AddLips(off, std::vector<float>(2, 0.f)) == 0 && off.Tris() == 2, "lips: off, the mesh as it was");
+}
+
+// Q35: a poster over the seam of two sheets: each half goes with its own sheet, the bare rest with none
+static void TestPaint()
+{
+    std::vector<Board> bs(2);
+    for (int i = 0; i < 2; ++i)
+    {
+        Board& B = bs[(size_t)i];
+        B.c[0] = i ? 50.f : -50.f;
+        B.h[0] = 50, B.h[1] = 40, B.h[2] = 1, B.sheet = true;
+        float lo[3] = {-100, -80, -2}, hi[3] = {100, 80, 2};
+        Frame f;
+        MakeFrame(lo, hi, f);
+        f.k = 2, f.u = 0, f.v = 1;
+        InitPanel(B.rec, f, MaterialByName("sheet metal"), 1);
+    }
+    Mesh q;
+    q.hasUV = true;
+    const float at[4][2] = {{-30, -20}, {30, -20}, {30, 20}, {-30, 20}};
+    for (auto& a : at)
+    {
+        Vtx v{};
+        v.p[0] = a[0], v.p[1] = a[1], v.p[2] = 1.5f;
+        q.v.push_back(v);
+    }
+    q.idx = {0, 1, 2, 0, 2, 3};
+    auto area = [](const Mesh& m) {
+        float s = 0, n[3];
+        for (size_t t = 0; t + 2 < m.idx.size(); t += 3)
+            s += paint_detail::Area(m.v[m.idx[t]], m.v[m.idx[t + 1]], m.v[m.idx[t + 2]], n);
+        return s;
+    };
+    Paint P = StickPaint(q, bs);
+    CHECK(P.share > 0.99f && P.thick < 0.01f, "paint: all of it on the two sheets");
+    CHECK(std::fabs(area(PaintStanding(P, bs, true)) - 2400.f) < 5.f, "paint: whole while both stand");
+    bs[0].fallen = true;
+    const Mesh half = PaintStanding(P, bs, true);
+    float lo = 1e9f;
+    for (const Vtx& v : half.v)
+        lo = std::min(lo, v.p[0]);
+    CHECK(std::fabs(area(half) - 1200.f) < 5.f && lo > -0.1f, "paint: half goes with its sheet");
+    BoardPiece bp;
+    bp.board = 0, bp.x0 = -50, bp.x1 = 50;
+    for (size_t c = 0; c < bs[0].rec.state.size(); ++c)
+        bp.cells.push_back((int)c);
+    bs[0].fallen = false;
+    CHECK(std::fabs(area(PaintLoose(P, MakeLoose(bs[0], bp), true)) - 1200.f) < 60.f, "paint: the fallen sheet has it");
+    for (int i = 0; i < 4; ++i)
+        bs[1].rec.state[(size_t)bs[1].rec.Index(i, bs[1].rec.nv / 2)] = kOpen;
+    ++bs[1].rec.version;
+    CHECK(area(PaintStanding(P, bs, true)) < 2390.f, "paint: a hole in the sheet is a hole in it");
+    for (Vtx& v : q.v)
+        v.p[2] = 30.f;
+    CHECK(StickPaint(q, bs).share < 0.01f, "paint: 40 cm off the sheet is not on it");
+    bs[1].fallen = true, bs[0].fallen = true;
+    CHECK(PaintStanding(P, bs, true).idx.empty(), "paint: none left with both gone");
+}
+
+// Q36: a closed drum, a sheet of n sides, r and h units, standing on its bottom.
+Mesh DrumMesh(float r, float h, int n)
+{
+    Mesh m;
+    auto tri = [&](std::array<float, 3> a, std::array<float, 3> b, std::array<float, 3> c) {
+        for (const auto& p : {a, b, c})
+        {
+            Vtx v = {};
+            for (int k = 0; k < 3; ++k)
+                v.p[k] = p[(size_t)k];
+            m.idx.push_back((uint32_t)m.v.size());
+            m.v.push_back(v);
+        }
+    };
+    for (int i = 0; i < n; ++i)
+    {
+        const float a = 6.2831853f * (float)i / (float)n, b = 6.2831853f * (float)(i + 1) / (float)n;
+        const std::array<float, 3> A = {r * std::cos(a), r * std::sin(a), 0}, B = {r * std::cos(b), r * std::sin(b), 0};
+        const std::array<float, 3> C = {B[0], B[1], h}, D = {A[0], A[1], h}, lo = {0, 0, 0}, hi = {0, 0, h};
+        tri(A, B, C), tri(A, C, D), tri(lo, B, A), tri(hi, D, C);
+    }
+    return m;
+}
+
+void TestSmall()
+{
+    const Mesh m = DrumMesh(30, 90, 24);
+    const float up[3] = {0, 0, 1};
+    BoardRules r;
+    r.collapse = true, r.dents = true, r.sheetRoundMul = 0.05f, r.blastPerKg = 300.f, r.keepShare = 0.5f;
+    const Planks drum = FindSmall({&m}, up, SmallKind::MetalBarrel, 7, r, SmallRules());
+    CHECK(drum.planks.size() == 8, "small: a drum is six strips and two lids, %zu", drum.planks.size());
+    Planks w = drum;
+    if (!w.planks.empty())
+        ++w.planks[0].rec.version;
+    CHECK(PlankStep(w).empty() && w.Standing() == (int)w.pieces.size(), "small: a whole drum stands");
+    // a grenade 2 m off, one beside it, a missile beside it
+    auto blast = [&](float x, float kg) {
+        Planks b = drum;
+        const float c[3] = {x, 0, 12};
+        BoardsBlast(b, c, kg);
+        PlankStep(b);
+        return b;
+    };
+    CHECK(blast(30 + 2 * kUnitsPerM, 0.25f).Standing() == (int)drum.pieces.size(), "small: a frag 2 m off leaves a drum whole");
+    const Planks gone = blast(30 + 0.6f * kUnitsPerM, 1.5f);
+    CHECK(gone.Standing() == 0 && gone.obliterated == 0, "small: a missile beside a drum tears it apart, into nothing: %d", gone.obliterated);
+    // a unit that comes apart throws its other boards too, outwards
+    Planks burst = drum;
+    burst.unitShare = 0.12f;
+    burst.pieces[0].hp = -1, burst.pieces[0].throwV = 5.f, burst.pieces[0].push[0] = 1;
+    ++burst.planks[0].rec.version;
+    PlankStep(burst);
+    int shoved = 0;
+    for (const BoardPiece& P : burst.pieces)
+        shoved += P.shoved && P.throwV > 1.f && P.throwV <= kBurstMax;
+    CHECK(burst.Standing() == 0 && shoved == (int)burst.pieces.size() - 1, "small: the rest is thrown, %d of %zu", shoved, burst.pieces.size());
+    // keepShare: no torn strip lost more than half of itself (as the blast leaves it, before it falls)
+    bool half = true;
+    Planks t = drum;
+    const float at[3] = {30 + 0.6f * kUnitsPerM, 0, 12};
+    BoardsBlast(t, at, 1.5f);
+    for (const BoardPiece& P : t.pieces)
+    {
+        int left = 0;
+        for (int c : P.cells)
+            left += t.planks[(size_t)P.board].rec.state[(size_t)c] == kSolid;
+        half &= left * 2 >= (int)P.cells.size() - 1;
+    }
+    CHECK(half, "small: a torn strip keeps half of itself");
+}
+
+// Q36: chain-link: a sheet of squares between two posts and a rail, the posts and rail its frame.
+void TestFence()
+{
+    auto box = [](float x0, float x1, float z0, float z1, float half) {
+        Mesh m;
+        for (float y : {-half, half})
+        {
+            const uint32_t b = (uint32_t)m.v.size();
+            for (auto q : {std::pair<float, float>{x0, z0}, {x1, z0}, {x1, z1}, {x0, z1}})
+            {
+                Vtx v = {};
+                v.p[0] = q.first, v.p[1] = y, v.p[2] = q.second;
+                m.v.push_back(v);
+            }
+            for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u})
+                m.idx.push_back(b + i);
+        }
+        return m;
+    };
+    const Mesh link = box(0, 252, 0, 175, 0.5f), a = box(0, 7, 0, 182, 3), b = box(245, 252, 0, 182, 3), rail = box(0, 252, 175, 182, 3);
+    const float lo[3] = {0, -3, 0}, hi[3] = {252, 3, 182};
+    Frame f;
+    MakeFrame(lo, hi, f);
+    f.k = 1, f.u = 0, f.v = 2;
+    Record whole;
+    InitPanel(whole, f, MaterialByName("chain-link"), 7);
+    for (const Mesh* m : {&link, &a, &b, &rail})
+        AddWood(whole, *m), AddFrame(whole, *m, m != &link);
+    FinishWood(whole);
+    whole.upU = 0, whole.upV = 1;
+    Record r = whole;
+    CHECK(Collapse(r).empty(), "fence: whole, nothing falls");
+    const float c[3] = {126, -35, 70};
+    const int n = BlastPanel(r, c, 0.25f);
+    int posts = 0, left = 0;
+    for (size_t i = 0; i < r.frame.size(); ++i)
+        posts += r.frame[i] != 0, left += r.frame[i] && r.state[i] == kSolid;
+    CHECK(n > 60 && left == posts, "fence: a frag opens %d squares, %d of %d of its frame stand", n, left, posts);
+    // both posts and the rail gone: the mesh hangs on nothing
+    r = whole;
+    for (size_t i = 0; i < r.frame.size(); ++i)
+        if (r.frame[i])
+            r.state[i] = kOpen;
+    ++r.version;
+    size_t fell = 0;
+    for (const auto& p : Collapse(r))
+        fell += p.size();
+    CHECK(fell > 500, "fence: with no frame its mesh falls, %zu squares", fell);
+}
+
+// core/stitch.h: every triangle comes out once, wound as it went in, and the joins add nothing that shows.
+static void StitchHolds(const char* what, const std::vector<uint32_t>& idx, float mostShare)
+{
+    std::vector<uint16_t> st, lens;
+    const unsigned held = nvd::Stitch(idx, st, lens);
+    auto turned = [](uint32_t a, uint32_t b, uint32_t c) {  // the same triangle whichever corner is first
+        std::array<uint32_t, 3> t{a, b, c};
+        while (t[0] > t[1] || t[0] > t[2])
+            t = {t[1], t[2], t[0]};
+        return t;
+    };
+    std::map<std::array<uint32_t, 3>, int> want;
+    size_t real = 0;
+    for (size_t t = 0; t + 2 < idx.size(); t += 3)
+        if (idx[t] != idx[t + 1] && idx[t + 1] != idx[t + 2] && idx[t] != idx[t + 2])
+            ++want[turned(idx[t], idx[t + 1], idx[t + 2])], ++real;
+    int extra = 0;
+    size_t at = 0, sum = 0;
+    for (uint16_t l : lens)
+    {
+        for (size_t k = 0; k + 2 < l; ++k)
+        {
+            uint32_t a = st[at + k], b = st[at + k + 1], c = st[at + k + 2];
+            if (k % 2)
+                std::swap(a, b);
+            if (a != b && b != c && a != c && --want[turned(a, b, c)] < 0)
+                ++extra;
+        }
+        at += l, sum += l - 2u;
+    }
+    int missing = 0;
+    for (const auto& w : want)
+        missing += std::max(0, w.second);
+    CHECK(missing == 0 && extra == 0 && at == st.size() && sum == held, "stitch %s: %d of %zu triangles missing, %d extra", what, missing, real, extra);
+    CHECK((float)held <= mostShare * (float)real + 8, "stitch %s: %u strip triangles for %zu", what, held, real);
+}
+static void TestStitch()
+{
+    std::vector<uint32_t> grid, holed, soup;
+    uint32_t rnd = 7;
+    auto next = [&]() { return rnd = rnd * 1664525u + 1013904223u, rnd >> 8; };
+    for (uint32_t y = 0; y < 60; ++y)
+        for (uint32_t x = 0; x < 60; ++x)
+        {
+            const uint32_t a = y * 61 + x, b = a + 1, c = a + 61, d = c + 1;
+            for (auto* m : {&grid, &holed})
+                if (m == &grid || next() % 4)
+                    m->insert(m->end(), {a, b, c, b, d, c});
+        }
+    for (int k = 0; k < 3 * 3000; ++k)
+        soup.push_back(next() % 500);
+    StitchHolds("a grid", grid, 1.2f);
+    StitchHolds("a grid with holes", holed, 3.f);
+    StitchHolds("a soup, doubled and degenerate triangles in it", soup, 6.f);
+    StitchHolds("nothing", {}, 1.f);
+}
+
 int main()
 {
+    TestStitch();
+    TestSmall();
+    TestFence();
+    TestPaint();
+    TestLips();
+    TestSplitBig();
+    TestDents();
+    TestObliterate();
+    TestPlanks();
+    TestShack();
     TestPlankStress(60);
     TestPlankStress(120);
     TestPlankStress(600);

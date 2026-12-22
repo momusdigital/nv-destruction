@@ -1,5 +1,33 @@
 # NV Destruction changelog
 
+## 2.0.0
+
+- **RVs, trailers, buses and wrecks come apart panel by panel** along their rivet lines. Panels dent, take holes, fold
+  and fall off, and the frame comes down in sections. Boxcars and scrapyard junk walls too.
+- **Sheet-metal shacks, ramps and shelves** break sheet by sheet and board by board. What rested on them falls too.
+- **Door barricades** break board by board, and rounds pass the gaps between the boards from the start.
+- **Crates, barrels and chain-link fences** break: crates into slats, wooden barrels into staves. Metal barrels dent, take
+  holes and get knocked over.
+- **Deathclaws and people with sledgehammers, super sledges or power fists** break through cover to reach you.
+- **Graffiti, posters and flat signs** fall with the panel they are on.
+- **Torn metal has folded edges** on RVs, wrecks and shacks.
+- **Up to 100 fallen pieces** stay in the world (was 40).
+- **Much smaller frame drops** when a lot breaks at once.
+
+Fixed:
+
+- Fence parts you cut loose no longer jump into the air or hang there.
+- Withered mesquite trees no longer break like rock. Trees never break.
+- Guns from other mods, and some of the game's unique guns, now hit cover by their own strength instead of as a 9mm.
+  Explosives from other mods now damage cover.
+- Aiming, enemy sight and VATS no longer pass through someone standing in a gap.
+- With `bPieces=0`, broken cover no longer leaves invisible walls.
+- Running out of memory in a big mod list drops that one hit instead of closing the game.
+- Fallen pieces no longer hurt you as you brush past them.
+- Loading a save makes everything breakable whole again.
+
+Updating from 1.0.0: replace the old files. An old INI still works; the new one lists the new options.
+
 ## 1.0.0 (first public release)
 
 Breakable open-air cover for Fallout: New Vegas, by caliber and round type. Needs only xNVSE.
@@ -31,6 +59,6 @@ Breakable open-air cover for Fallout: New Vegas, by caliber and round type. Need
 - **Explosions break wood out to a third of the game's own blast radius** (a 40 mm grenade about 3.5 m), with
   weakened wood around that; only objects a blast can reach are read, so the first blast in a spot doesn't stall.
 - Damage stays while you're in the area and when you come back within three days (the game's own cell reset); loading
-  a save puts everything back as it was in the save.
+  a save makes everything whole again.
 - Works with the game's bullet decals on (they used to stop holes from appearing after the first hit in pre-release
   builds), with mesh replacers (tested: MAC-TEN, Sandstone Desert, Physically Based Vehicles) and with New Vegas Reloaded. New Vegas RTX works with its default settings.

@@ -133,7 +133,7 @@ inline bool AddFloor(Shell& sh, const std::vector<const Mesh*>& meshes, float fl
     return true;
 }
 
-// nv-visuals patch 17 (the creator, 19 Dec: a side "invisible" from inside that he couldn't leave through): a lump bite
+// nv-visuals patch 17 (the creator, 19 Dec: a side "invisible" from inside that they couldn't leave through): a lump bite
 // takes a vehicle's inner panels and fittings (its triangles on no side) but left the sides' squares, so their outer
 // skin stayed (drawn from outside only) and so did its collision. A side's solid squares inside the bites from index
 // `from` on open: their middle at the side's outside face, middle or inside face in the bite. Returns squares opened.
@@ -178,7 +178,7 @@ inline int OpenBitten(Record& r, const std::vector<BiteRec>& bites, size_t from)
 
 // The boxes that stand in for a holed vehicle's collision: each side's standing metal as a sheet kSkin deep at its
 // outside face (a side's slab is as deep as its curve: a mobile home's rounded ends made a wall well inside it, the
-// creator, 19 Dec), a slab on every face of its box with no side, and the floor at floorZ when it has one (he fell
+// creator, 19 Dec), a slab on every face of its box with no side, and the floor at floorZ when it has one (they fell
 // through its floor to the ground). APPROX: the vehicle's insides (seats, engine, wheels) get no collision of their
 // own, and holes blown in a floor (the lump's bites) are walked over.
 constexpr float kSkin = 6.f;

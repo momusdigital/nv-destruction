@@ -2,6 +2,7 @@
 // decomp or the plain exe (audit/FINDINGS.md); offsets checked in the lab are marked "lab".
 #pragma once
 #include <unordered_map>
+#include "core/stitch.h"
 #include "core/cut.h"
 #include <windows.h>
 #include <cstdint>
@@ -28,8 +29,16 @@ inline UInt32 Flags(const void* form) { return *(const UInt32*)((const char*)for
 inline void* Base(void* ref) { return *(void**)((char*)ref + 0x20); }
 inline float* Pos(void* ref) { return (float*)((char*)ref + 0x30); }
 inline void* Cell(void* ref) { return *(void**)((char*)ref + 0x40); }
+// The terrain's height under (x, y) from a cell's LAND (TESObjectCELL 0x005547C0: GetLandscape, then the LAND's own
+// lookup); false in an interior or a cell without land. The terrain alone: no statics, no bodies in the way.
+inline bool LandZ(void* cell, float x, float y, float z, float& h)
+{
+    float p[3] = {x, y, z};
+    h = 0;
+    return cell && ((bool(__thiscall*)(void*, const float*, float*))0x005547C0)(cell, p, &h);
+}
 inline void* Player() { return *(void**)0x011DEA3C; }
-const uint8_t kStatic = 0x20, kMovableStatic = 0x24, kCharacter = 0x3B, kCreature = 0x3C;
+const uint8_t kStatic = 0x20, kMovableStatic = 0x22, kCharacter = 0x3B, kCreature = 0x3C;
 // TESObjectCELL: flags byte at +0x24, bit 0 interior (decomp tesobjectcell)
 inline bool Interior(void* cell) { return cell && (*((uint8_t*)cell + 0x24) & 1); }
 // The reference's 3D root: its render state (+0x64), node at +0x14 (decomp TESObjectREFR::Get3D 0x0043FCD0)
@@ -43,11 +52,19 @@ inline const char* Model(void* base)
 {
     if (!base || (Type(base) != kStatic && Type(base) != kMovableStatic))
         return "";
+    // (a movable static's too: its form is its TESObjectSTAT part, at +0x14 of the object: decomp BGSMovableStatic)
     const char* p = *(const char**)((char*)base + 0x34);
     return p ? p : "";
 }
 typedef void*(__cdecl* LookupFn)(UInt32);
 inline void* Form(UInt32 id) { return ((LookupFn)0x004839C0)(id); }
+// A placed object by an id we kept: the game gives a deleted one's id to any new form, and a form of another kind read as
+// a reference faults (22 Dec, lab: RVAhead, base "00000012"). REFR 3A, ACHR 3B, ACRE 3C, projectiles to 40.
+inline void* Ref(UInt32 id)
+{
+    void* f = Form(id);
+    return f && Type(f) >= 0x3A && Type(f) <= 0x40 ? f : nullptr;
+}
 
 // ---- NiObjects
 struct Rtti
@@ -161,13 +178,27 @@ inline void SetLocal(void* av, const Xf& x)
 inline void* Collision(void* av) { return *(void**)((char*)av + 0x1C); }
 inline UInt32 AvFlags(void* av) { return *(UInt32*)((char*)av + 0x30); }
 
+// The census hang (21 Dec, s5d): after a cow from Boulder City into Freeside, a walk went into a 3D tree the game had
+// freed (the node's class table read as an NiTMapBase's, 0x00853130, and its child array faulted every frame until the
+// game stopped answering). Not reproduced in two lab tries. A live NiObject's class table lies in the exe's .rdata
+// (0x00FDF000-0x0118204C); anything else is skipped by the walks below.
+inline bool LiveObject(const void* o)
+{
+    if (!o || (uintptr_t)o < 0x10000)
+        return false;
+    const uintptr_t vt = *(const uintptr_t*)o;
+    return vt >= 0x00FDF000 && vt < 0x0118204C;
+}
+
 // NiNode children: NiTArray at +0x9C {vtable, data +0xA0, capacity +0xA4, first free +0xA6, used +0xA8}
 template <class F> void ForChildren(void* node, F f)
 {
+    if (!LiveObject(node))
+        return;
     void** data = *(void***)((char*)node + 0xA0);
     uint16_t n = *(uint16_t*)((char*)node + 0xA6);
     for (uint16_t i = 0; data && i < n; ++i)
-        if (data[i])
+        if (LiveObject(data[i]))
             f(data[i]);
 }
 
@@ -194,7 +225,7 @@ inline void SetName(void* obj, const char* name)
 // Every NiTriShape / NiTriStrips under a node, depth first, with its path of child indexes (stable across reloads).
 template <class F> void ForGeometry(void* node, F f, int depth = 0)
 {
-    if (!node || depth > 12 || DecalNode(node))
+    if (!LiveObject(node) || depth > 12 || DecalNode(node))
         return;
     if (IsKind(node, "NiGeometry"))
     {
@@ -209,7 +240,7 @@ template <class F> void ForGeometry(void* node, F f, int depth = 0)
 // nv-visuals patch 16: every tile shape under a node (the walk ForGeometry skips them in)
 template <class F> void ForTiles(void* node, F f, int depth = 0)
 {
-    if (!node || depth > 12 || DecalNode(node))
+    if (!LiveObject(node) || depth > 12 || DecalNode(node))
         return;
     if (IsKind(node, "NiGeometry"))
     {
@@ -225,7 +256,7 @@ template <class F> void ForTiles(void* node, F f, int depth = 0)
 // was loaded and never placed, whose world transforms aren't set.
 template <class F> void ForGeometryXf(void* node, const Xf& acc, F f, int depth = 0)
 {
-    if (!node || depth > 12 || DecalNode(node))
+    if (!LiveObject(node) || depth > 12 || DecalNode(node))
         return;
     if (IsKind(node, "NiGeometry"))
     {
@@ -238,6 +269,23 @@ template <class F> void ForGeometryXf(void* node, const Xf& acc, F f, int depth 
         Xf here = depth ? acc.After(Local(node)) : acc;
         ForChildren(node, [&](void* c) { ForGeometryXf(c, here, f, depth + 1); });
     }
+}
+
+// Drop every collision object in a tree we loaded ourselves (the visual copy of a piece carries the model's own).
+inline void StripCollision(void* av, int depth = 0)
+{
+    if (!av || depth > 12)
+        return;
+    void** co = (void**)((char*)av + 0x1C);
+    if (*co)
+    {
+        void* c = *co;
+        *co = nullptr;
+        *(void**)((char*)c + 0x08) = nullptr;  // its back pointer to the node (NiCollisionObject +0x08)
+        DecRef(c);
+    }
+    if (IsKind(av, "NiNode"))
+        ForChildren(av, [&](void* c) { StripCollision(c, depth + 1); });
 }
 
 // A model loaded fresh from its file (BSStream, as the distant-object loader does it, 0x006F71E0): its geometry still
@@ -286,6 +334,19 @@ inline GeomInfo Info(void* shape)
     return gi;
 }
 
+// A shape the game moves the vertices of itself, by the count and order the file has: skinned (NiGeometry +0xBC), or with a
+// morph controller (NiObjectNET +0x0C, the next at +0x30), as flags and the wires of some poles. Not ours to cut:
+// UpdateMorphWeights (0x00A3AA10) reads as many of the file's vertices as our shape has.
+inline bool SelfMoved(void* shape)
+{
+    if (*(void**)((char*)shape + 0xBC))
+        return true;
+    for (void* c = *(void**)((char*)shape + 0x0C); c; c = *(void**)((char*)c + 0x30))
+        if (IsKind(c, "NiGeomMorpherController"))
+            return true;
+    return false;
+}
+
 // The mesh of a shape in its root's space (toRoot: the shape's world transform after the root's inverse).
 inline bool ReadMesh(void* shape, const Xf& toRoot, nvd::Mesh& m)
 {
@@ -305,6 +366,9 @@ inline bool ReadMesh(void* shape, const Xf& toRoot, nvd::Mesh& m)
     {
         nvd::Vtx& x = m.v[i];
         toRoot.Apply(V + i * 3, x.p);
+        for (float c : x.p)
+            if (!(std::fabs(c) < 1e5f))  // (NaN too) a broken mesh from a mod: its squares would be billions
+                return false;
         if (N)
             toRoot.Rotate(N + i * 3, x.n);
         if (tb)
@@ -361,125 +425,7 @@ typedef void*(__thiscall* TriShapeDataCtor)(void*, uint16_t, float*, float*, flo
 typedef void(__thiscall* ReplaceDataFn)(void*, void*);
 typedef void*(__thiscall* StripsDataCtor)(void*, uint16_t, float*, float*, float*, float*, uint16_t, int, uint16_t, uint16_t, uint16_t*, uint16_t*);
 
-// nv-visuals patches 3 and 5: triangles as long strips. A triangle that shares the strip's last edge (in the winding
-// the strip's parity gives) joins with one index; any other starts after degenerate joins, at an even place so it keeps
-// its winding. Strips stop at 60,000 indices. Returns the triangles the strips hold, degenerate ones included (the
-// 16-bit count NiTriStripsData keeps): patch 5's edge joins brought a quad grid from ~4 strip triangles per real one to
-// ~1.05 (2,400 -> 2,516), so heavy damage no longer passes 65,535 (patch 3 then fell back to one strip per triangle:
-// 11,172 draws a frame under New Vegas RTX and 5-6 s frames after a long minigun burst, the creator, 18 Dec).
-// nv-visuals patch 7 (18 Dec): the strip walks the mesh. After each triangle it continues with any unused triangle
-// across its last edge (a directed-edge table), not only the next one in order, and a new strip starts at the unused
-// triangle with the fewest free neighbours, turned so its last edge leads on. The barricade's real cut came to ~5.8
-// strip triangles per real one with the in-order joins (holes cut fans, not quad grids), past 65,000 with no round
-// holes left, so every new hole was pruned at once ("it stops showing tiny bullet holes", the creator). Now ~2.9.
-inline unsigned Stitch(const std::vector<uint32_t>& idx, std::vector<uint16_t>& st, std::vector<uint16_t>& lens)
-{
-    const size_t nt = idx.size() / 3;
-    std::unordered_multimap<uint32_t, uint32_t> edge;  // directed edge (a<<16|b) -> triangle with a->b in its winding
-    edge.reserve(nt * 3);
-    for (size_t t = 0; t < nt; ++t)
-        for (int e = 0; e < 3; ++e)
-            edge.emplace((uint32_t)(idx[t * 3 + e] & 0xFFFF) << 16 | (idx[t * 3 + (e + 1) % 3] & 0xFFFF), (uint32_t)t);
-    std::vector<char> used(nt, 0);
-    std::vector<uint16_t> one;
-    auto flush = [&]() {
-        if (one.empty())
-            return;
-        st.insert(st.end(), one.begin(), one.end());
-        lens.push_back((uint16_t)one.size());
-        one.clear();
-    };
-    // the triangle t rotated so that its directed edge x->y comes first: returns its third vertex
-    auto third = [&](size_t t, uint16_t x, uint16_t y) -> int {
-        for (int e = 0; e < 3; ++e)
-            if ((uint16_t)idx[t * 3 + e] == x && (uint16_t)idx[t * 3 + (e + 1) % 3] == y)
-                return (uint16_t)idx[t * 3 + (e + 2) % 3];
-        return -1;
-    };
-    size_t next = 0;
-    for (;;)
-    {
-        // extend the current strip across its last edge while a neighbour fits
-        if (one.size() >= 2 && one.size() <= 60000)
-        {
-            const bool odd = (one.size() - 2) % 2;
-            const uint16_t p = one[one.size() - 2], q = one.back();
-            const uint16_t x = odd ? q : p, y = odd ? p : q;  // the directed edge the next triangle must hold
-            auto range = edge.equal_range((uint32_t)x << 16 | y);
-            bool joined = false;
-            for (auto it = range.first; it != range.second; ++it)
-                if (!used[it->second])
-                {
-                    int c = third(it->second, x, y);
-                    if (c < 0)
-                        continue;
-                    used[it->second] = 1;
-                    one.push_back((uint16_t)c);
-                    joined = true;
-                    break;
-                }
-            if (joined)
-                continue;
-        }
-        // a new strip: the unused triangle with the fewest unused neighbours (strips grow from the ends of regions
-        // inward), rotated so its last edge leads to an unused neighbour
-        while (next < nt && used[next])
-            ++next;
-        if (next >= nt)
-            break;
-        auto freeAcross = [&](uint16_t x, uint16_t y) {  // unused triangles holding directed edge x->y
-            int n = 0;
-            auto range = edge.equal_range((uint32_t)x << 16 | y);
-            for (auto it = range.first; it != range.second; ++it)
-                n += !used[it->second];
-            return n;
-        };
-        size_t best = next;
-        int bestDeg = 4;
-        for (size_t t = next, seen = 0; t < nt && seen < 64; ++t)
-            if (!used[t])
-            {
-                ++seen;
-                int deg = 0;
-                for (int e = 0; e < 3; ++e)
-                    deg += freeAcross((uint16_t)idx[t * 3 + (e + 1) % 3], (uint16_t)idx[t * 3 + e]) > 0;
-                if (deg > 0 && deg < bestDeg)
-                    bestDeg = deg, best = t;
-                if (deg == 1)
-                    break;
-            }
-        used[best] = 1;
-        uint16_t a = (uint16_t)idx[best * 3], b = (uint16_t)idx[best * 3 + 1], c = (uint16_t)idx[best * 3 + 2];
-        if (one.size() > 60000)
-            flush();
-        // the strip's next triangle sits after position 3 of this one; from an even start it needs directed edge c->b
-        // (odd: b->c). Pick the rotation that has a neighbour there; joins below keep this triangle at an even place.
-        for (int rot = 0; rot < 3; ++rot)
-        {
-            if (freeAcross(c, b) > 0)
-                break;
-            uint16_t t0 = a;
-            a = b, b = c, c = t0;
-        }
-        if (!one.empty())
-        {
-            one.push_back(one.back());
-            one.push_back(a);
-            one.push_back(a);
-            if ((one.size() - 1) % 2)
-                one.push_back(a);
-        }
-        else
-            one.push_back(a);
-        one.push_back(b);
-        one.push_back(c);
-    }
-    flush();
-    unsigned n = 0;
-    for (uint16_t l : lens)
-        n += l - 2u;
-    return n;
-}
+using nvd::Stitch;  // core/stitch.h
 constexpr unsigned kMaxStripTris = 65000;
 
 // A new NiTriShapeData from a mesh in root space, given to the shape in place of its data (NiTriShape only).
@@ -540,9 +486,7 @@ inline bool PrepareMesh(const Xf& toRoot, const nvd::Mesh& m, uint16_t flags, bo
         if (C)
             std::memcpy(C + i * 4, x.c, 16);
     }
-    pr.sets = flags & 0x3F;
-    if (T && !pr.sets)
-        pr.sets = 1;
+    pr.sets = T ? 1 : 0;  // one set is all we carry: the game reads this many past T
     pr.tbFlags = tb ? (flags & 0xF000) : 0;
     if (strips)
     {

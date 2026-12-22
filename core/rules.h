@@ -32,6 +32,8 @@ struct Material
     bool roundHoles = false; // lumps: that chip is a bullet hole the round's own size (HoleRadius), not a dent (cars, M4)
 };
 
+constexpr float kFrameKPa = 350.f;  // a chain-link fence's steel posts and rails: as sheet metal
+
 // Materials (DESIGN.md 2 and 4). Thin wood 2,250 J: four 5.56 rounds open a square (4 x 590 J),
 // two .308 (2 x 1,130 J), five 9mm stopped (4 x 550 J don't); rock: the smallest bite 15,000 J.
 // Panels' blast thresholds retuned 17 Dec (the creator, after the before/after video: "thats a perfect retune of the
@@ -43,6 +45,9 @@ inline const std::vector<Material>& Materials()
         {"thin wood", 2, 2250.f, 280.f, 99, 1e30f, true, false},
         {"heavy wood", 6, 8000.f, 100.f, 99, 1e30f, true, false},
         {"sheet metal", 3, 3000.f, 350.f, 99, 1e30f, true, false},
+        // Q36 (the creator, 22 Dec: "or fences, making it so that those can be destructible"): a chain-link fence's mesh; its
+        // posts and rails are Record::frame (kFrameKPa). A frag 1 m away opens it about 2 m across. Rounds pass it by
+        {"chain-link", 99, 1e30f, 120.f, 99, 1e30f, true, false},
         {"sandbag", 99, 6000.f, 750.f, 99, 1e30f, true, false},
         {"cinder block", 99, 9000.f, 1000.f, 99, 1e30f, true, false},
         // patch (the creator, 14 Dec: "a Gauss rifle for sure, or explosive 50 cal should take chunks out of a car"):
@@ -115,6 +120,15 @@ inline bool PlantModel(const std::string& lowerPath)
     return false;
 }
 
+// What grows, by where the game keeps it, whatever its collision is made of: some trees' is stone.
+inline bool Grows(const std::string& lowerPath)
+{
+    for (const char* w : {"landscape\\trees\\", "landscape\\plants\\", "\\trees\\", "\\plants\\", "creosotebush", "bonetrees", "xanderroot", "camplog"})
+        if (lowerPath.find(w) != std::string::npos)
+            return true;
+    return lowerPath.rfind("trees\\", 0) == 0 || lowerPath.rfind("plants\\", 0) == 0;
+}
+
 // D21: a wood lump this long for its width is a post or a beam (a fence post 10 x 10 x 117 units), broken as a panel
 // along its length, so a post shot through near its base falls (the panels' support, D11 and D18). Extents sorted
 // small to big, in units.
@@ -145,6 +159,45 @@ struct Round
     int pellets = 1;
     bool heat = false;    // lasers and plasma: holes, no splinters
 };
+
+// A gun the tables don't know (another mod's, or one of the game's own uniques): its round judged by the game's records:
+// the projectile's kind and speed, the weapon's skill, attack animation, damage a shot and pellets. Against the 150 guns
+// the tables do know: 117 land in their class, 137 within one of it, 137 within twice their energy. What isn't shot (spit,
+// flames, thrown weapons, grenades and rockets: their blast does the work) stays a light pistol round, as before.
+inline Round JudgeRound(int kind, bool explodes, float speed, bool energyWeapon, int anim, float damage, int pellets)
+{
+    Round r;
+    auto as = [&](int cls, float joules, float mm) { r.cls = cls, r.energy = joules, r.diameterMm = mm; };
+    if (anim >= 10 || kind == 2 || kind == 8 || (kind == 1 && speed < 5500) || (explodes && speed < 30000))
+        as(1, 500, 9);
+    else if (kind == 4 || kind == 16)  // a beam
+        as(3, 1500, 6), r.heat = true;
+    else if (energyWeapon && speed >= 50000)  // gauss
+        as(6, 40000, 12);
+    else if (energyWeapon)  // plasma
+        as(3, 3000, 15), r.heat = true;
+    else if (pellets > 2)
+        as(0, 280, 8), r.pellets = pellets;
+    else if (anim == 3 || anim == 4 || speed < 30000)  // pistols, submachine guns
+        damage < 20 ? as(1, 548, 9) : damage < 25 ? as(1, 845, 10) : damage < 36 ? as(2, 1000, 10) : damage < 56 ? as(3, 1580, 11) : as(3, 5160, 12);
+    else if (speed >= 52000)
+        damage < 90 ? as(4, 3432, 8) : as(5, 16634, 13);
+    else if (anim == 8 || damage < 14)
+        as(4, 640, 5);
+    else
+        damage < 38 ? as(3, 1767, 6) : damage < 56 ? as(3, 1580, 11) : damage < 90 ? as(3, 5160, 12) : as(5, 16634, 13);
+    return r;
+}
+
+// An explosion the tables don't know (another mod's), as kg of TNT by its record's damage and radius: on the game's own
+// high explosives 0.4 to 1.2 times the tables' (frags, 25 and 40 mm, C4), missiles and mini nukes less (0.1 to 0.5).
+inline float JudgeBlast(float damage, float radius)
+{
+    if (!(damage > 0) || !(radius > 0))
+        return 0.f;
+    const float r = std::max(1.f, radius / 900.f);
+    return std::min(10.f, 0.25f * std::pow(damage / 125.f, 1.5f) * r * r);
+}
 
 // Hole radius for a round through: 1.5 times its width (DESIGN.md 3, rule 3), at least about 1 cm across.
 inline float HoleRadius(const Round& r) { return std::fmax(kMinHoleRadius, 1.5f * r.diameterMm / 10.f / 100.f * kUnitsPerM * 0.5f); }
