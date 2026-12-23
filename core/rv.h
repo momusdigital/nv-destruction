@@ -1162,6 +1162,7 @@ inline Planks FindRV(const std::vector<const Mesh*>& whole, const float* up, uin
         for (int ax = 0; ax < 3; ++ax)
             bf.lo[ax] = -kBoardScale * B.h[ax], bf.hi[ax] = kBoardScale * B.h[ax];
         InitPanel(B.rec, bf, BoardSheet(), seed * 2654435761u + (uint32_t)b * 40503u + 1u);
+        B.rec.tough = rules.tough;
         for (size_t s = 0; s < shapes.size(); ++s)
         {
             Mesh own = Filter(*shapes[s], bm->owner[s], [&](int w) { return w == (int)b; });
@@ -1175,7 +1176,7 @@ inline Planks FindRV(const std::vector<const Mesh*>& whole, const float* up, uin
             p.cells.push_back(c);
         PieceSpan(B, p);
         const float area = (2 * B.h[0] / kUnitsPerM) * (2 * B.h[1] / kUnitsPerM);
-        p.hp = p.hpMax = rr.panelHealth * (B.frame ? kFrameHealth : std::min(1.f, std::max(0.9f, area / 3.f)));
+        p.hp = p.hpMax = rules.tough * rr.panelHealth * (B.frame ? kFrameHealth : std::min(1.f, std::max(0.9f, area / 3.f)));
         out.pieces.push_back(p);
         B.splitAt = B.rec.version;
     }

@@ -2,7 +2,8 @@
 
 NV Destruction was written by AI coding agents (Claude by Anthropic, and Devin) and directed by Momus Digital. Because
 the code is AI-written, it was checked in four ways before release, and 2.0 was also reviewed by two separate AI
-reviewers told to look for bugs. This page covers 2.0.0, with 1.0.0's results where they differ.
+reviewers told to look for bugs. 2.1 changed how much hits do, so its checks centred on that. This page covers 2.1.0 and
+2.0.0, with 1.0.0's results where they differ.
 
 ## 1. Against the game's own code
 
@@ -15,7 +16,7 @@ another plugin's patch.
 
 ## 2. Host tests (no game needed)
 
-`tests/run.sh` runs 435 tests (317 in 1.0.0) of the mesh cutter, the material rules, the damage record, panels and
+`tests/run.sh` runs 678 tests (435 in 2.0.0, 317 in 1.0.0) of the mesh cutter, the material rules, the damage record, panels and
 boards, piece collapse and blast reach, on any C++17 compiler. The cutter was also run on damaged and random meshes.
 
 ## 3. The automated in-game suite
@@ -36,9 +37,15 @@ The other three (a bus's front panel, a fixed barrel tipping over, people with s
 come and go from run to run, on earlier builds too. No crashes or memory faults were logged. The released DLL then
 passed its own shorter runs, 9 of 9 with the usual plugins and 9 of 9 with xNVSE alone.
 
+**2.1.0:** 501 checks, 489 passed and 12 failed. Eight are small issues known from 2.0.0. Two
+come and go on 2.0.0 too. Two were faults in the new checks for `[Toughness]`; with those corrected, they pass. With everything at 1, 183,000 random hits gave
+exactly the same result as 2.0.0's code. At 0.1 and at 100 the game ran without crashes or memory faults. The player
+build passed its own run, 5 of 5, at the default settings and with everything twice as tough. It wasn't run again with xNVSE
+alone: 2.1.0 adds no hooks and no dependencies.
+
 **1.0.0:** 107 of 107 checks.
 
-Known and still open in 2.0.0: some fences stay up after being cut at the foot, some intact cars have paper-thin edges,
+Known and still open in 2.0.0 and 2.1.0: some fences stay up after being cut at the foot, some intact cars have paper-thin edges,
 a fallen prop can shift a little when you leave the area and come back, and people with sledges can take a minute or
 more to break into a trailer.
 
@@ -46,7 +53,8 @@ more to break into a trailer.
 
 Momus Digital played 2.0's features while they were being built, in the regular game and in a heavily modded,
 path-traced one. The fixes from the final review and the last fix for how things look after a load came after that, and
-were checked by the automated suite only. 2.0 wasn't played in VR; 1.0 was. Bugs found in play (holes that didn't
+were checked by the automated suite only. 2.0 wasn't played in VR; 1.0 was. 2.1's settings were
+tried by hand in a short session in the regular game, with RVs at the highest number. Bugs found in play (holes that didn't
 show under path tracing, a crash after loading, walls you could walk through after a load, frame stalls under minigun fire)
 were traced in the game code, fixed and added to the suite.
 

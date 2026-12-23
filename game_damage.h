@@ -314,6 +314,32 @@ struct Limits
     float rvReachCm = 450.f;  // a round follows its line this far into an RV (across it: its far side too)
 } L;
 
+// [Toughness] (22 Dec: players ask to set how much it takes to break things): one number a kind, 1 as made, 2 twice as
+// tough. Each kind's times fAll. On an object it is Record::tough and BoardRules::tough (core); set at the game's start.
+struct ToughKind
+{
+    const char* key;
+    float x = 1.f;
+};
+enum ToughId { kTAll, kTRVs, kTShacks, kTBarricades, kTWood, kTSheet, kTBarrels, kTCrates, kTChain, kTCars, kTConcrete, kTRocks, kTCount };
+inline ToughKind g_tough[kTCount] = {{"fAll"}, {"fRVs"}, {"fShacks"}, {"fBarricades"}, {"fWood"}, {"fSheetMetal"}, {"fBarrels"},
+                                     {"fCrates"}, {"fChainLink"}, {"fCars"}, {"fConcrete"}, {"fRocks"}};
+constexpr float kToughMin = 0.1f, kToughMax = 100.f;
+inline float Tough(int kind) { return std::min(kToughMax, std::max(kToughMin, g_tough[kTAll].x * g_tough[kind].x)); }
+// The rules of what is broken by its own pieces take theirs (a crate's or barrel's: Make).
+inline void ToughApply()
+{
+    L.rvRules.tough = Tough(kTRVs), L.shackRules.tough = Tough(kTShacks), L.plankRules.tough = Tough(kTBarricades);
+}
+// Blasts open the weakest kind this much farther out (their reach is worked out before the object is known).
+inline float ToughLeast()
+{
+    float t = 1.f;
+    for (int k = kTAll + 1; k < kTCount; ++k)
+        t = std::min(t, Tough(k));
+    return t;
+}
+
 // The live fallen pieces cap (core/pieces.h kMaxPieces; raised while shacks break, Q23d).
 inline int MaxPieces() { return L.shacks || L.rvPanels ? std::max(nvd::kMaxPieces, L.shackMaxPieces) : nvd::kMaxPieces; }
 constexpr int kCrateRiddled = 1;  // nv-visuals patch 14: round holes in or next to a square that count it gone (crates)
@@ -920,7 +946,7 @@ inline RVFound* RVLook(const std::string& model, const float* up)
     auto it = g_rvFound.find(model);
     if (it != g_rvFound.end())
         for (RVFound& f : it->second)
-            if (SameUp(f.up, up) && f.health == L.rvHealth.panelHealth)
+            if (SameUp(f.up, up) && f.health == L.rvRules.tough * L.rvHealth.panelHealth)
                 return &f;
     return nullptr;
 }
@@ -1092,7 +1118,7 @@ void RVAhead()
     j->model = model;
     for (const Piece& p : ms.pieces)
         j->shapes.push_back(p.orig);
-    j->rules = L.rvRules, j->rr = L.rvHealth, j->out.health = L.rvHealth.panelHealth;
+    j->rules = L.rvRules, j->rr = L.rvHealth, j->out.health = L.rvRules.tough * L.rvHealth.panelHealth;
     std::copy(up, up + 3, j->out.up);
     if (L.logHits)
         Log("panels ahead: %s read in %.1f ms", model.c_str(), NowMs() - t0);
@@ -1125,7 +1151,7 @@ inline nvd::SmallKind SmallRef(void* ref)
 }
 
 // Reads the object's 3D into pieces and its bounds into a frame. False: not something that breaks (logged once).
-bool Make(void* ref, int havok, Obj& o)
+bool MakeObj(void* ref, int havok, Obj& o)
 {
     UInt32 id = g::Id(ref);
     void* base = g::Base(ref);
@@ -1266,7 +1292,7 @@ bool Make(void* ref, int havok, Obj& o)
             RVFound nf;
             nf.pl = nvd::FindRV(sp, up, 1u, L.rvRules, L.rvHealth);
             std::copy(up, up + 3, nf.up);
-            nf.health = L.rvHealth.panelHealth;
+            nf.health = L.rvRules.tough * L.rvHealth.panelHealth;
             look = RVKeep(o.model, std::move(nf));
             Log("panels found at a hit: %s, up %.2f %.2f %.2f, %.0f ms", o.model.c_str(), up[0], up[1], up[2], NowMs() - t0);
         }
@@ -1351,6 +1377,7 @@ bool Make(void* ref, int havok, Obj& o)
         const uint32_t seed = id * 2654435761u;
         const bool metal = nvd::SmallMetal(kind);
         nvd::BoardRules br = L.shackRules;
+        br.tough = Tough(kind == nvd::SmallKind::WoodBarrel || kind == nvd::SmallKind::MetalBarrel ? kTBarrels : kTCrates);
         br.collapseShare = 0;  // its own rule, a crate or barrel at a time (Planks::unitShare)
         br.blastPerKg = metal ? L.smallMetalBlast : L.smallWoodBlast;
         br.sheetRoundMul = L.smallMetalRound;
@@ -1661,6 +1688,33 @@ bool Make(void* ref, int havok, Obj& o)
     return true;
 }
 
+// [Toughness]: which kind an object broken as a whole counts as (its own pieces have theirs from their rules).
+inline int ToughOf(const Obj& o)
+{
+    if (o.chain)
+        return kTChain;
+    if (o.crate && !o.post)
+        return kTCrates;
+    if (!o.sides.empty() && !o.shellOnly)
+        return kTCars;  // a vehicle's body and its sheet-metal sides
+    const std::string m = o.rec.mat ? o.rec.mat->name : "";
+    return m == "car" ? kTCars : m == "rock" ? kTRocks : m == "sheet metal" ? kTSheet
+           : m == "concrete" || m == "cinder block" || m == "sandbag" ? kTConcrete : m == "glass" ? kTSheet : kTWood;
+}
+
+bool Make(void* ref, int havok, Obj& o)
+{
+    if (!MakeObj(ref, havok, o))
+        return false;
+    const float t = o.planks ? o.planks->rules.tough : Tough(ToughOf(o));
+    o.rec.tough = t;
+    for (nvd::Record& r : o.sides)
+        r.tough = t;
+    if (t != 1.f)
+        Log("toughness %08X: %.2f", o.id, (double)t);
+    return true;
+}
+
 Obj* Find(void* ref, int havok, bool create)
 {
     // a disabled or deleted object (TESForm flags 0x800, 0x20) is left alone, record or not: VR testing saw hits logged
@@ -1920,7 +1974,7 @@ void BlastWipeCheck(Obj& o, const float* p, float kgScaled)
 {
     if (o.wiped || o.sides.empty() || !L.vehicleWipe || !o.rec.mat)
         return;
-    const float kPa = o.rec.mat->kPa;
+    const float kPa = o.rec.KPa();
     int over = 0, n = 0;
     for (int i = 0; i < 4; ++i)
         for (int j = 0; j < 4; ++j)
@@ -1958,7 +2012,7 @@ bool RVWipeCheck(Obj& o, const float* p, float kgScaled)
     if (!o.planks || o.planks->restGone || !L.vehicleWipe)
         return false;
     const nvd::Material* car = nvd::MaterialByName("car");
-    const float kPa = L.wipePressure * (car ? car->kPa : 120.f);
+    const float kPa = L.wipePressure * (car ? car->kPa : 120.f) * L.rvRules.tough;
     int over = 0, n = 0;
     for (int i = 0; i < 4; ++i)
         for (int j = 0; j < 4; ++j)
@@ -2387,8 +2441,9 @@ void OnBlast(void* ref, void* explosion)
         {
             const float dx = ep[0] - sph[0], dy = ep[1] - sph[1], dz = ep[2] - sph[2];
             const float gap = std::sqrt(dx * dx + dy * dy + dz * dz) - sph[3];
-            const float reach = std::max(1.3f * nvd::WoodBlastRadius() * gameRadius,
-                                         nvd::OpensWithin(kg, 100.f) * nvd::kUnitsPerM * std::max(1.f, nvd::WoodBlastReach())) +
+            const float weak = ToughLeast();
+            const float reach = std::max(1.3f * nvd::WoodBlastRadius() * gameRadius / std::sqrt(weak),
+                                         nvd::OpensWithin(kg, 100.f * weak) * nvd::kUnitsPerM * std::max(1.f, nvd::WoodBlastReach())) +
                                 30.f;
             if (gap > reach)
             {

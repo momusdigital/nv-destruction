@@ -324,6 +324,7 @@ inline Planks FindShack(const std::vector<const Mesh*>& shapes, const float* up,
         for (int ax = 0; ax < 3; ++ax)
             bf.lo[ax] = -kBoardScale * B.h[ax], bf.hi[ax] = kBoardScale * B.h[ax];
         InitPanel(B.rec, bf, B.sheet ? BoardSheet() : BoardWood(), seed * 2654435761u + (uint32_t)b * 40503u + 1u);
+        B.rec.tough = rules.tough;
         for (size_t s = 0; s < shapes.size(); ++s)
         {
             Mesh own = Filter(*shapes[s], bm->owner[s], [&](int w) { return w == (int)b; });
@@ -336,8 +337,8 @@ inline Planks FindShack(const std::vector<const Mesh*>& shapes, const float* up,
             p.cells.push_back(c);
         PieceSpan(B, p);
         const float area = (2 * B.h[0] / kUnitsPerM) * (2 * B.h[1] / kUnitsPerM);
-        p.hp = p.hpMax = B.sheet ? sr.sheetHealth * std::min(1.5f, std::max(0.4f, area / 4.f))
-                                 : sr.boardHealth * std::min(1.5f, std::max(0.3f, Cm(2 * B.h[0]) / kBoardRefCm));
+        p.hp = p.hpMax = rules.tough * (B.sheet ? sr.sheetHealth * std::min(1.5f, std::max(0.4f, area / 4.f))
+                                 : sr.boardHealth * std::min(1.5f, std::max(0.3f, Cm(2 * B.h[0]) / kBoardRefCm)));
         out.pieces.push_back(p);
         B.splitAt = B.rec.version;
     }

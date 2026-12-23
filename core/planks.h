@@ -84,6 +84,7 @@ constexpr float kFollowDamage = 70.f, kFollowCm = 60.f;
 
 struct BoardRules
 {
+    float tough = 1.f;  // [Toughness]: times its health and its squares' strength (Record::tough)
     float health = kBoardHealth, roundDamage = kRoundDamage, meleeMul = kMeleeDamageMul, blastPerKg = kBlastDamagePerKg;
     int followBoards = kFollowBoards;
     float followDamage = kFollowDamage, followCm = kFollowCm;
@@ -826,6 +827,7 @@ inline Planks FindPlanks(const std::vector<const Mesh*>& shapes, const Frame& f,
         for (int ax = 0; ax < 3; ++ax)
             bf.lo[ax] = -kBoardScale * B.h[ax], bf.hi[ax] = kBoardScale * B.h[ax];
         InitPanel(B.rec, bf, BoardWood(), seed * 2654435761u + (uint32_t)b * 40503u + 1u);
+        B.rec.tough = rules.tough;
         for (size_t s = 0; s < shapes.size(); ++s)
         {
             Mesh own = Filter(*shapes[s], bm->owner[s], [&](int w) { return w == (int)b; });
@@ -837,7 +839,7 @@ inline Planks FindPlanks(const std::vector<const Mesh*>& shapes, const Frame& f,
         for (int c = 0; c < (int)B.rec.state.size(); ++c)
             p.cells.push_back(c);
         PieceSpan(B, p);
-        p.hp = p.hpMax = rules.health * Cm(2 * B.h[0]) / kBoardRefCm;
+        p.hp = p.hpMax = rules.tough * rules.health * Cm(2 * B.h[0]) / kBoardRefCm;
         out.pieces.push_back(p);
         B.splitAt = B.rec.version;
     }
@@ -935,7 +937,7 @@ inline int BoardDeposit(Record& r, int i, int j, float joules)
 {
     if (!r.mat || i < 0 || j < 0 || i >= r.nu || j >= r.nv)
         return 0;
-    const float strength = r.mat->cellJ;
+    const float strength = r.CellJ();
     int opened = 0, guard = 0;
     std::deque<std::pair<int, float>> q;
     q.push_back({r.Index(i, j), joules});
@@ -1637,7 +1639,7 @@ inline BoardsRoundResult BoardsRound(Planks& pl, const float* p, const float* d,
             continue;  // through an opening already there: no loss
         PanelHit ph = BoardHit(B.rec, l[0], l[1], rd, out.boards == 0 ? passed : -1);
         if (rd.energy >= kBlastHoleJ)  // Gauss-size rounds open a disc, as OpenAround (its radius in board space)
-            ph.opened += OpenDisc(B.rec, l[0], l[1], kBoardScale * kCell * 3.f * std::cbrt(rd.energy / 40000.f));
+            ph.opened += OpenWorn(B.rec, l[0], l[1], kBoardScale * kCell * 3.f * std::cbrt(rd.energy / 40000.f));
         const float dmg = pl.rules.roundDamage * std::sqrt(std::max(0.f, rd.energy)) * (float)std::max(1, rd.pellets) *
                           (B.sheet ? pl.rules.sheetRoundMul : 1.f);
         P.hp -= dmg;
@@ -1679,6 +1681,28 @@ inline bool BoardsOpen(const Planks& pl, const float* p, const float* d, float r
     return true;
 }
 
+
+// A swing's bite wearing a board: each solid square within rad of (u, v) loses share of its strength. True once the middle
+// one is through (any of them, off the wood).
+inline bool WearDisc(Record& r, float u, float v, float rad, float share)
+{
+    int ci, cj;
+    if (!r.mat || !r.CellAt(u, v, ci, cj))
+        return true;
+    const int n = (int)std::ceil(rad / kCell);
+    const float strength = r.CellJ(), take = 1.0001f * share * strength;
+    for (int j = std::max(0, cj - n); j <= std::min(r.nv - 1, cj + n); ++j)
+        for (int i = std::max(0, ci - n); i <= std::min(r.nu - 1, ci + n); ++i)
+        {
+            const float du = (i - ci) * kCell, dv = (j - cj) * kCell;
+            const size_t c = (size_t)r.Index(i, j);
+            if (du * du + dv * dv <= rad * rad && r.state[c] == kSolid)
+                r.energy[c] += take, r.hitJ[c] += take;
+        }
+    const size_t m = (size_t)r.Index(ci, cj);
+    return r.state[m] != kSolid || r.energy[m] >= strength;
+}
+
 // A melee swing (Q2's sizes) at p, struck from the side n faces (object space, unit): the first standing board's wood
 // under it takes a hole of the swing's size and damage x meleeMul (damage: the weapon's base damage, a power attack's
 // 1.5 times). Returns the piece hit (-1 none).
@@ -1691,6 +1715,7 @@ inline int BoardsSwing(Planks& pl, const float* p, const float* n, const Swing& 
     for (int k = 0; k < 3; ++k)
         st[k] = p[k] + n[k] * 20.f;
     const float rad = kBoardScale * 0.5f * s.woodCm / 100.f * kUnitsPerM;
+    const bool worn = !pl.solid && pl.rules.tough > 1.f;
     auto bite = [&](int piece, const float* q) {
         BoardPiece& P = pl.pieces[(size_t)piece];
         Board& B = pl.planks[(size_t)P.board];
@@ -1699,9 +1724,13 @@ inline int BoardsSwing(Planks& pl, const float* p, const float* n, const Swing& 
         if (!pl.solid)  // Q23: on a shack a hammer wears a piece until it is knocked out whole (a sheet dents, a post
                         // gives); it opens no hole, so the next swing at that spot still lands
         {
-            B.rec.holes.push_back({l[0], l[1], rad});
+            // [Toughness]: the bite is wider than a board, so a board twice as tough takes two swings at a spot: the first
+            // leaves a gouge
+            const bool cut = !worn || WearDisc(B.rec, l[0], l[1], rad, 1.f / B.rec.tough);
+            B.rec.holes.push_back({l[0], l[1], cut ? rad : std::min(0.3f * rad, kBoardScale * Units(kGougeCm))});
             ++B.rec.version;
-            OpenDisc(B.rec, l[0], l[1], rad);
+            if (cut)
+                OpenDisc(B.rec, l[0], l[1], rad);
         }
         else if (B.sheet && !B.frame && pl.rules.dents)
         {
@@ -1733,7 +1762,7 @@ inline int BoardsSwing(Planks& pl, const float* p, const float* n, const Swing& 
         B.ToLocal(q, l);
         // a shack's round holes are smaller than a hammer's face: only an open square lets a swing by
         int ci, cj;
-        if (pl.solid ? (B.rec.CellAt(l[0], l[1], ci, cj) && B.rec.state[(size_t)B.rec.Index(ci, cj)] != kSolid)
+        if (pl.solid || worn ? (B.rec.CellAt(l[0], l[1], ci, cj) && B.rec.state[(size_t)B.rec.Index(ci, cj)] != kSolid)
                     : OpenAt(B.rec, l[0], l[1], ragged))
             continue;
         const int first = h.piece;
@@ -1783,9 +1812,9 @@ inline int BoardsBlast(Planks& pl, const float* c, float kg, float woodUnits = 0
     // Q36: a barrel or a metal crate (keepShare) is sheet metal to a blast, at its true distance: at thin wood's stretched
     // reach a frag 1 m off tore a whole barrel apart (lab 22 Dec)
     const bool sheet = pl.rules.keepShare > 0;
-    const float kPa = (sheet ? BoardSheet() : BoardWood())->kPa * PanelBlastMul();
+    const float kPa = (sheet ? BoardSheet() : BoardWood())->kPa * pl.rules.tough * PanelBlastMul();
     const float reach = sheet ? 1.f : std::max(0.1f, WoodBlastReach());
-    const float within = woodUnits / (kUnitsPerM * reach);
+    const float within = woodUnits / (kUnitsPerM * reach * std::sqrt(pl.rules.tough));
     // 22 Dec: the distances its squares open and weaken within, once: a square well inside or outside them needs no pressure
     // of its own (a cube root, two logarithms and a power each, over a trailer's 100,000 squares)
     const float opens = 0.999f * OpensWithin(kg, kPa), weakens = 1.001f * OpensWithin(kg, 0.5f * kPa) + 0.02f;
@@ -1806,7 +1835,7 @@ inline int BoardsBlast(Planks& pl, const float* c, float kg, float woodUnits = 0
         const float dm = std::sqrt((closest[0] - c[0]) * (closest[0] - c[0]) + (closest[1] - c[1]) * (closest[1] - c[1]) +
                                    (closest[2] - c[2]) * (closest[2] - c[2])) /
                          kUnitsPerM;
-        if (pl.rules.obliterateKPa > 0 && Pressure(kg, dm) >= pl.rules.obliterateKPa * (B.frame ? kFrameTough : 1.f))
+        if (pl.rules.obliterateKPa > 0 && Pressure(kg, dm) >= pl.rules.obliterateKPa * pl.rules.tough * (B.frame ? kFrameTough : 1.f))
         {
             // Q26: obliterated: nothing of it is left to fly
             for (int cidx : P.cells)

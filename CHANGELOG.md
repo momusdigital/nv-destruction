@@ -1,5 +1,15 @@
 # NV Destruction changelog
 
+## 2.1.0
+
+- **Set how tough things are.** The INI has a new `[Toughness]` section with one number per kind of object: RVs and wrecks,
+  shacks, door barricades, wood, sheet metal, barrels, crates, chain-link, cars, concrete, rocks, and one for everything.
+  1 is as before, 2 twice as tough, 0.5 half. The README lists them with examples.
+- **Numbers in the INI can use a decimal comma** (0,5 as well as 0.5). A comma used to cut the number off.
+
+Updating from 2.0.0: replace the old files. An old INI still works, with everything at 1; copy the `[Toughness]` section into
+it to use the new settings.
+
 ## 2.0.0
 
 - **RVs, trailers, buses and wrecks come apart panel by panel** along their rivet lines. Panels dent, take holes, fold

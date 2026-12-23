@@ -82,7 +82,7 @@ inline LooseRoundResult LooseRound(Loose& l, const float* p, const float* d, Rou
     const size_t holes0 = l.B.rec.holes.size();
     PanelHit ph = BoardHit(l.B.rec, u[0], u[1], rd, -1);
     if (rd.energy >= kBlastHoleJ)
-        ph.opened += OpenDisc(l.B.rec, u[0], u[1], kBoardScale * kCell * 3.f * std::cbrt(rd.energy / 40000.f));
+        ph.opened += OpenWorn(l.B.rec, u[0], u[1], kBoardScale * kCell * 3.f * std::cbrt(rd.energy / 40000.f));
     out.struck = true;
     out.through = ph.through;
     out.opened = ph.opened;
@@ -121,7 +121,7 @@ inline float LooseBlast(Loose& l, const float* c, float kg, const BoardRules& ru
         far2 = std::max(far2, q[0] * q[0] + q[1] * q[1] + q[2] * q[2]);
     }
     const float farM = std::sqrt(far2) / kUnitsPerM;
-    if ((rules.obliterateKPa > 0 && Pressure(kg, dm) >= rules.obliterateKPa * (l.B.frame ? kFrameTough : 1.f)) || (wipeKPa > 0 && Pressure(kg, farM) >= wipeKPa))
+    if ((rules.obliterateKPa > 0 && Pressure(kg, dm) >= rules.obliterateKPa * rules.tough * (l.B.frame ? kFrameTough : 1.f)) || (wipeKPa > 0 && Pressure(kg, farM) >= wipeKPa))
         l.obliterated = true, l.P.hp = std::min(l.P.hp, -1.f);
     float n = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
     if (n > 1e-3f)

@@ -74,8 +74,8 @@ enum
     kMessage_OnRefSet3D = 26,
 };
 const UInt32 kRuntime_1_4_0_525 = 0x040020D0;
-const UInt32 kPluginVersion = 200;               // 2.0.0 (xNVSE shows "version 200")
-const char* const kVersion = "2.0.0";
+const UInt32 kPluginVersion = 210;               // 2.1.0 (xNVSE shows "version 210")
+const char* const kVersion = "2.1.0";
 
 namespace {
 std::string g_dir;
@@ -92,7 +92,23 @@ float IniFloat(const char* s, const char* k, float d)
 {
     char b[64] = {};
     GetPrivateProfileStringA(s, k, "", b, sizeof b, Ini().c_str());
+    for (char& ch : b)
+        if (ch == ',')
+            ch = '.';  // 0,5 as much of Europe writes it: atof stops at the comma, and 0,5 was 0
     return b[0] ? (float)atof(b) : d;
+}
+
+// The same, and whether a number was there at all.
+bool IniNumber(const char* s, const char* k, float& x)
+{
+    char b[64] = {};
+    GetPrivateProfileStringA(s, k, "", b, sizeof b, Ini().c_str());
+    for (char& ch : b)
+        if (ch == ',')
+            ch = '.';
+    char* end = b;
+    x = std::strtof(b, &end);
+    return end != b && x == x;
 }
 }  // namespace
 
@@ -403,6 +419,26 @@ void Start()
     dmg::L.rvRules.followDamage = dmg::L.plankRules.followDamage;
     dmg::L.rvRules.followCm = dmg::L.plankRules.followCm;
     dmg::L.rvReachCm = IniFloat("RVs", "fReachCm", dmg::L.rvReachCm);
+    {
+        // [Toughness]: an old INI has none of it: all 1
+        std::string set;
+        for (int k = 0; k < dmg::kTCount; ++k)
+        {
+            dmg::ToughKind& t = dmg::g_tough[k];
+            float x = 1.f;
+            char raw[32] = {};
+            GetPrivateProfileStringA("Toughness", t.key, "", raw, sizeof raw, Ini().c_str());
+            t.x = IniNumber("Toughness", t.key, x) ? std::min(dmg::kToughMax, std::max(dmg::kToughMin, x)) : 1.f;
+            if (raw[0] && t.x != x)
+                Log("[Toughness] %s=%s: taken as %g (from %g to %g)", t.key, raw, (double)t.x, (double)dmg::kToughMin, (double)dmg::kToughMax);
+            char b[48];
+            if (t.x != 1.f)
+                snprintf(b, sizeof b, " %s=%g", t.key, (double)t.x), set += b;
+        }
+        dmg::ToughApply();
+        if (!set.empty())
+            Log("toughness:%s", set.c_str());
+    }
     // Q26 stretch (core/dents.h): swings dent the sheets of shacks and RVs
     dmg::L.rvRules.dents = dmg::L.shackRules.dents = IniBool("Rules", "bMetalDents", true);
     dmg::L.crateBreak = IniFloat("Rules", "fCrateBreak", dmg::L.crateBreak);
@@ -974,6 +1010,7 @@ int Verb(const std::vector<std::string>& t, const std::string&, void*, DWORD)
             shown += p.tris ? p.tris : (UInt32)p.orig.Tris();
         modlab::Value("shown", (float)shown);
         modlab::Value("boards", (float)pl.planks.size());
+        modlab::Value("tough", pl.rules.tough);
         modlab::Value("boardsstanding", (float)pl.BoardsStanding());
         modlab::Value("pieces", (float)pl.pieces.size());
         modlab::Value("standing", (float)pl.Standing());
@@ -1041,6 +1078,7 @@ int Verb(const std::vector<std::string>& t, const std::string&, void*, DWORD)
                     (unsigned)o.pieces.size(), r.f.k, r.f.lo[0], r.f.lo[1], r.f.lo[2], r.f.hi[0], r.f.hi[1], r.f.hi[2], r.upU,
                     r.upV, nvd::LargestOpening(r));
         modlab::Value("obj", 1);
+        modlab::Value("tough", r.tough);
         modlab::Value("open", (float)r.OpenCells());
         modlab::Value("cells", (float)(r.nu * r.nv));
         float sideOpen = 0;  // Q36: its faces' open squares (a crate, a sign, a chain-link corner)
@@ -1157,6 +1195,16 @@ int Verb(const std::vector<std::string>& t, const std::string&, void*, DWORD)
             modlab::Value("fencehit", claws::SwingFences(g::Player(), claws::WeaponOf(g::Player()), false) ? 1.f : 0.f);
         modlab::Out("melee: %s", hit ? "hit something" : "nothing hit");
         modlab::Value("meleehit", hit ? 1.f : 0.f);
+        return 1;
+    }
+    if (c == "tough")  // nvd tough [KEY X]: [Toughness] for objects not hit yet (`nvd tough fRVs 2`)
+    {
+        for (int k = 0; t.size() >= 4 && k < dmg::kTCount; ++k)
+            if (t[2] == dmg::g_tough[k].key)
+                dmg::g_tough[k].x = (float)std::atof(t[3].c_str());
+        dmg::ToughApply();
+        for (int k = 0; k < dmg::kTCount; ++k)
+            modlab::Value(dmg::g_tough[k].key, k ? dmg::Tough(k) : dmg::g_tough[0].x);
         return 1;
     }
     if (c == "blastmul")

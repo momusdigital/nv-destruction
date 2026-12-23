@@ -990,7 +990,7 @@ void PushPieces(void* explosion)
                 vw.Inverse().Apply(at, c);
                 const float s = std::max(0.05f, vw.s);
                 const nvd::Material* car = nvd::MaterialByName("car");
-                const float wipeKPa = oi->second.rv && L.vehicleWipe ? L.wipePressure * (car ? car->kPa : 120.f) : 0.f;
+                const float wipeKPa = oi->second.rv && L.vehicleWipe ? L.wipePressure * (car ? car->kPa : 120.f) * L.rvRules.tough : 0.f;
                 const float dmg = nvd::LooseBlast(*lp.loose, c, kg / (s * s * s), oi->second.planks->rules, wipeKPa);
                 ++C.looseBlasts;
                 C.looseObliterated += lp.loose->obliterated;
@@ -2188,7 +2188,7 @@ bool ThingOnSwing(void* ref, const float* dirW, float damage)
         g_due.push_back(due);
         return true;
     }
-    g_due.push_back({id, {d[0] * v, d[1] * v, d[2] * v}, th.kind == ThingKind::Shelf && damage * L.plankRules.meleeMul >= kShelfBreaks});
+    g_due.push_back({id, {d[0] * v, d[1] * v, d[2] * v}, th.kind == ThingKind::Shelf && damage * L.plankRules.meleeMul >= kShelfBreaks * Tough(kTShacks)});
     return true;
 }
 void* CopyNode(UInt32 id)
@@ -2250,7 +2250,7 @@ void BlastFences(void* explosion)
     auto it = g_expl.find(g::Base(explosion));
     if (it == g_expl.end() || it->second <= 0)
         return;
-    const float reach = nvd::OpensWithin(it->second, 100.f) * nvd::kUnitsPerM;
+    const float reach = nvd::OpensWithin(it->second, 100.f * std::min(1.f, Tough(kTChain))) * nvd::kUnitsPerM;
     for (UInt32 id : std::vector<UInt32>(g_fences))
     {
         void* r = g::Ref(id);

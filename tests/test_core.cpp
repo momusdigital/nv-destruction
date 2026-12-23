@@ -2992,6 +2992,236 @@ static void TestStitch()
     StitchHolds("nothing", {}, 1.f);
 }
 
+// [Toughness] (22 Dec, asked for by players): one number a kind, 1 as made, 2 about twice the hits, 0.5 about half.
+// Prints a table of what it took at 0.5, 1, 2 and 4, and checks the steps between them.
+static void TestToughness()
+{
+    const float T[4] = {0.5f, 1.f, 2.f, 4.f};
+    auto round = [](int cls, float j, float mm, int pellets = 1) {
+        Round r;
+        r.cls = cls, r.energy = j, r.diameterMm = mm, r.pellets = pellets;
+        return r;
+    };
+    auto row = [&](const char* what, const float* n, float lo, float hi) {
+        std::printf("tough: %-46s %6.0f %6.0f %6.0f %6.0f\n", what, n[0], n[1], n[2], n[3]);
+        CHECK(n[0] <= n[1] && n[1] <= n[2] && n[2] <= n[3], "%s: tougher never takes less", what);
+        CHECK(n[2] >= lo * n[1] && n[2] <= hi * n[1], "%s: twice as tough, %.0f for %.0f", what, n[2], n[1]);
+    };
+    Frame f;
+    f.k = 0, f.u = 1, f.v = 2;
+    const float lo[3] = {-115, -104, 0}, hi[3] = {-101, 101, 175};
+    std::memcpy(f.lo, lo, sizeof lo), std::memcpy(f.hi, hi, sizeof hi);
+    auto wall = [&](const char* mat, float t) {
+        Record r;
+        InitPanel(r, f, MaterialByName(mat), 1234);
+        r.upU = 0, r.upV = 1, r.tough = t;
+        return r;
+    };
+    // rounds into one square of a wall until it opens
+    struct Gun { const char* name; const char* mat; Round rd; };
+    for (const Gun& g : {Gun{"9mm, one spot of a plank wall", "thin wood", round(1, 548, 9)}, Gun{"5.56, one spot of a plank wall", "thin wood", round(3, 1767, 5.6f)},
+                         Gun{"9mm, one spot of sheet metal", "sheet metal", round(1, 548, 9)}, Gun{"5.56, one spot of sandbags", "sandbag", round(3, 1767, 5.6f)}})
+    {
+        float n[4];
+        for (int k = 0; k < 4; ++k)
+        {
+            Record r = wall(g.mat, T[k]);
+            n[k] = 0;
+            while (!r.OpenCells() && n[k] < 200)
+                HitPanel(r, 0, 87, g.rd), ++n[k];
+        }
+        row(g.name, n, 1.5f, 2.2f);
+    }
+    // a minigun's sweep across a fence until its top falls (TestPatch10's)
+    {
+        float n[4];
+        for (int k = 0; k < 4; ++k)
+        {
+            Record r = wall("thin wood", T[k]);
+            uint32_t g = 77u;
+            auto uni = [&]() { g = g * 1664525u + 1013904223u; return ((g >> 8) + 0.5f) / 16777216.f; };
+            auto nrm = [&]() { return std::sqrt(-2.f * std::log(uni())) * std::cos(6.2831853f * uni()); };
+            bool fell = false;
+            for (n[k] = 0; n[k] < 1500 && !fell; ++n[k])
+            {
+                const float ph = ((int)n[k] % 80) / 40.f, x = ph < 1 ? ph : 2 - ph;
+                HitPanel(r, -100 + 200 * x + 7.f * nrm(), 87 + 7.f * nrm(), round(4, 640, 5), 1);
+                PruneHoles(r);
+                for (auto& p : Collapse(r))
+                    fell |= p.size() > 100;
+            }
+        }
+        row("5mm sweep until a fence's top falls", n, 1.15f, 2.5f);
+    }
+    // a sledgehammer working along a fence's foot until the top falls
+    {
+        float n[4];
+        for (int k = 0; k < 4; ++k)
+        {
+            Record r = wall("thin wood", T[k]);
+            const Swing sw = MeleeSwing(2, 24.f, false);
+            float x = -99.f;
+            for (n[k] = 0; n[k] < 200 && x < 104.f; ++n[k])
+                SwingPanel(r, x, 40, sw), x += 2.f * r.holes.back().r * (n[k] == 0 ? 0.5f : 1.f);
+        }
+        row("sledgehammer swings across a fence", n, 1.25f, 2.1f);
+    }
+    // blasts: how far off (cm) a frag still opens a plank wall and bites concrete
+    {
+        float n[4], m[4];
+        for (int k = 0; k < 4; ++k)
+        {
+            for (n[k] = 500; n[k] > 1; n[k] -= 1)
+            {
+                Record r = wall("thin wood", T[k]);
+                const float c[3] = {-108.f + n[k] * 0.7f, 0, 87};
+                if (BlastPanel(r, c, 0.25f))
+                    break;
+            }
+            m[k] = 1000 - n[k];
+        }
+        std::printf("tough: %-46s %6.0f %6.0f %6.0f %6.0f\n", "a frag opens a plank wall within, cm", n[0], n[1], n[2], n[3]);
+        CHECK(n[0] > n[1] && n[1] > n[2] && n[2] > n[3] && n[3] > 20, "a frag reaches less far into tougher wood");
+    }
+    // a .50 into concrete: the volume of its bite; what can't bite still can't, what can still does
+    {
+        Mesh box = Box(0, 0, 0, 100, 100, 100);
+        Frame bf = FrameOf(box);
+        float v[4], n[4];
+        const float at[3] = {200, 100, 185}, nr[3] = {1, 0, 0};
+        for (int k = 0; k < 4; ++k)
+        {
+            Record r;
+            InitLump(r, bf, MaterialByName("concrete"), 7), r.tough = T[k];
+            const LumpHit h = HitLump(r, at, nr, round(5, 16634, 12.7f), 3);
+            CHECK(h.bite, "a .50 bites concrete %.1f times as tough", T[k]);
+            v[k] = h.r * h.r * h.r, n[k] = 1000.f / std::max(1.f, v[k]) * 100.f;
+            Record q;
+            InitLump(q, bf, MaterialByName("concrete"), 7), q.tough = T[k];
+            CHECK(!HitLump(q, at, nr, round(1, 548, 9), 3).bite, "a 9mm never does (%.1f)", T[k]);
+        }
+        std::printf("tough: %-46s %6.0f %6.0f %6.0f %6.0f\n", "a .50's bite into concrete, units^3", v[0], v[1], v[2], v[3]);
+        CHECK(std::fabs(v[2] / v[1] - 0.5f) < 0.05f && std::fabs(v[3] / v[1] - 0.25f) < 0.03f, "twice as tough: half the bite (%.2f, %.2f)", v[2] / v[1], v[3] / v[1]);
+        Record r;
+        InitLump(r, bf, MaterialByName("concrete"), 7), r.tough = 0.1f;
+        for (int i = 0; i < 60; ++i)
+            HitLump(r, at, nr, round(5, 16634, 12.7f), (uint32_t)i);
+        CHECK(r.removed <= 0.4f * 0.6f * 8e6f + 1.f, "a barrier keeps its core at 0.1");
+    }
+    // the review, 22 Dec: a swing on sheet metal opened its one square at any toughness; a hole takes T swings now
+    for (const char* mat : {"thin wood", "sheet metal", "chain-link"})
+        for (float dmg : {24.f, 70.f})
+            for (int t : {1, 2, 4, 16, 100})
+            {
+                Record r = wall(mat, (float)t);
+                const float cu = 0.5f * (r.f.lo[r.f.u] + r.f.hi[r.f.u]), cv = 0.5f * (r.f.lo[r.f.v] + r.f.hi[r.f.v]);
+                int n1 = 0, open = 0;
+                while (n1 < 200 && !open)
+                    open = SwingPanel(r, cu, cv, MeleeSwing(2, dmg, false)), ++n1;
+                CHECK(n1 == t, "%s, damage %.0f: a hole at toughness %d takes as many swings (%d)", mat, dmg, t, n1);
+            }
+    // ... weak concrete, rock and cars: a frag never bites less than as made, near or far; very tough: a barrier's bites stay few
+    for (const char* mat : {"concrete", "rock", "car"})
+        for (int cm = 5; cm < 300; cm += 5)
+        {
+            float vol[4];
+            const float weak[4] = {0.1f, 0.25f, 0.5f, 1.f};
+            for (int k = 0; k < 4; ++k)
+            {
+                Record r;
+                Frame lf;
+                const float llo[3] = {-60, -60, 0}, lhi[3] = {60, 60, 120}, c[3] = {60 + cm * 0.7f, 0, 60};
+                MakeFrame(llo, lhi, lf);
+                InitLump(r, lf, MaterialByName(mat), 3);
+                r.tough = weak[k];
+                BlastLump(r, c, 0.25f, 7);
+                vol[k] = r.removed;
+            }
+            CHECK(vol[2] >= 0.999f * vol[3] && vol[1] >= 0.999f * vol[3] && vol[0] >= 0.999f * vol[3], "%s, a frag %d cm off: the weaker, the more it takes (%.0f %.0f %.0f, %.0f as made)", mat, cm, vol[0], vol[1], vol[2], vol[3]);
+        }
+    {
+        Record r;
+        Frame lf;
+        const float llo[3] = {-22, -67, 0}, lhi[3] = {22, 67, 57};
+        MakeFrame(llo, lhi, lf);
+        InitLump(r, lf, MaterialByName("concrete"), 3);
+        r.tough = 100.f;
+        int first = 0;
+        for (int i = 0; i < 6000; ++i)
+        {
+            const float s = i & 1 ? 1.f : -1.f, p[3] = {22 * s, -62.f + (float)(i * 37 % 124), 4.f + (float)(i * 17 % 50)}, nn[3] = {s, 0, 0};
+            if (HitLump(r, p, nn, R50(), (uint32_t)i).bite && !first)
+                first = i + 1;
+        }
+        CHECK(first >= 12 && first <= 14 && r.bites.size() < 200, "at 100 every 12.5th .50 bites (%d), %zu bites at most", first, r.bites.size());
+    }
+    // a jersey barrier (thin: a .50's bite reaches its core): tougher still means a smaller bite
+    {
+        float n[4];
+        for (int k = 0; k < 4; ++k)
+        {
+            Record r;
+            Frame jf;
+            const float jlo[3] = {-22, -67, 0}, jhi[3] = {22, 67, 57};
+            MakeFrame(jlo, jhi, jf);
+            InitLump(r, jf, MaterialByName("concrete"), 5);
+            r.tough = T[k];
+            const float p[3] = {22, 0, 30}, nn[3] = {1, 0, 0};
+            const LumpHit h = HitLump(r, p, nn, R50(), 77);
+            n[k] = h.bite ? h.r * h.r * h.r : 0;
+        }
+        std::printf("tough: a .50's bite into a jersey barrier, units^3 %6.0f %6.0f %6.0f %6.0f\n", n[0], n[1], n[2], n[3]);
+        CHECK(n[0] >= n[1] && n[1] > 1.6f * n[2] && n[2] > 1.6f * n[3] && n[3] > 0, "a thin barrier: smaller bites the tougher it is");
+    }
+    // a barricade's board: one swing as made, two at twice as tough, four at four times; spread-out 9mm by its health
+    {
+        float yA, yB;
+        const Mesh m = PlankScene(yA, yB);
+        Frame bf;
+        float blo[3], bhi[3];
+        Bounds(m, blo, bhi);
+        MakeFrame(blo, bhi, bf);
+        float n[4], s[4], b[4];
+        for (int k = 0; k < 4; ++k)
+        {
+            BoardRules br;
+            br.collapse = false, br.tough = T[k];
+            const Planks whole = FindPlanks({&m}, bf, 1.f, 5u, br);
+            const size_t np = whole.pieces.size();
+            CHECK(np == 4, "four boards (%zu)", np);
+            if (np != 4)
+                return;
+            const float nx[3] = {1, 0, 0}, d[3] = {-1, 0, 0};
+            auto up = [&](const Planks& p) {
+                if (p.pieces.size() != np)
+                    return false;
+                for (const BoardPiece& P : p.pieces)
+                    if (P.fallen)
+                        return false;
+                return true;
+            };
+            Planks p = whole, q = whole, e = whole;
+            const float pa[3] = {2.5f, 50.f, 7.5f};
+            for (n[k] = 0; n[k] < 50 && up(p); ++n[k])
+                BoardsSwing(p, pa, nx, MeleeSwing(2, 24.f, false), 24.f), PlankStep(p);
+            for (s[k] = 0; s[k] < 500 && up(q); ++s[k])
+            {
+                const float at[3] = {10.f, 5.f + 6.f * (float)((int)s[k] * 5 % 13), 3.f + 4.5f * (float)((int)s[k] % 3)};
+                BoardsRound(q, at, d, round(1, 548, 9)), PlankStep(q);
+            }
+            for (b[k] = 0; b[k] < 500 && up(e); ++b[k])
+            {
+                const float at[3] = {10.f, 50.f + 1.3f * (float)((int)b[k] * 3 % 5 - 2), 1.f + 1.f * (float)((int)b[k] * 5 % 14)};
+                BoardsRound(e, at, d, round(3, 1767, 5.6f)), PlankStep(e);
+            }
+        }
+        row("sledgehammer swings to break a barricade board", n, 2.f, 2.f);
+        CHECK(n[1] == 1 && n[3] == 4, "a board as made breaks at the first swing, 4 times as tough at the fourth (%.0f, %.0f)", n[1], n[3]);
+        row("9mm spread over half a board", s, 1.5f, 2.2f);
+        row("5.56 across one line of a board", b, 1.2f, 2.4f);
+    }
+}
+
 int main()
 {
     TestStitch();
@@ -3032,6 +3262,7 @@ int main()
     TestPatch16();
     TestPatch17();
     TestPatch19();
+    TestToughness();
     TestPerformance();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

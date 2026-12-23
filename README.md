@@ -1,4 +1,4 @@
-# NV Destruction 2.0.0
+# NV Destruction 2.1.0
 
 Breakable open-air cover for Fallout: New Vegas. Rounds punch holes where they hit, walls come apart under fire,
 grenades blow gaps you can see and shoot through. What breaks, and how much, depends on the caliber and the round.
@@ -55,7 +55,7 @@ play, in each object's own texture.
   Nothing else.
 - Download: [Nexus Mods](https://www.nexusmods.com/newvegas/mods/101160) or the [GitHub release](https://github.com/momusdigital/nv-destruction/releases/latest).
 - Install the zip with Mod Organizer 2 or Vortex, or copy its `NVSE` folder into `Data`.
-- To check it's running: `Data\NVSE\Plugins\NVDestruction.log` says `NV Destruction 2.0.0`.
+- To check it's running: `Data\NVSE\Plugins\NVDestruction.log` says `NV Destruction 2.1.0`.
 - Safe to uninstall at any time: it adds nothing of its own to your saves. Loose items (tins, tools) that drop when
   their shelf or trailer goes stay where they fell, like anything knocked over in the game.
 
@@ -81,6 +81,45 @@ Everything is in `Data\NVSE\Plugins\NVDestruction.ini` (1 on, 0 off). Each setti
 | `bRims`, `bRagged` | 1 | inside walls of holes, splintered edges |
 | `bCollapseShake` | 1 | a light view shake when a heavy piece lands near you |
 | `bHits` | 0 | a detailed log for bug reports |
+
+### How tough things are
+
+The `[Toughness]` section has one number per kind of object. **1** is as made, **2** takes about twice the rounds,
+swings or blast, **0.5** about half. Anything from 0.1 to 100 works.
+
+| Setting | What it covers |
+|---|---|
+| `fAll` | everything, on top of the kinds below |
+| `fRVs` | RVs, trailers, buses, trucks, car wrecks, boxcars, junk walls |
+| `fShacks` | sheet-metal shacks, ramps, shelves |
+| `fBarricades` | the boards nailed across doors |
+| `fWood` | plank fences and walls, posts, beams, wooden signs |
+| `fSheetMetal` | sheet-metal walls and fences, metal signs, billboards |
+| `fBarrels` | metal and wooden barrels |
+| `fCrates` | crates that don't open |
+| `fChainLink` | chain-link fences |
+| `fCars` | vehicles that lose chunks instead of panels: whole cars, patrol cars, boats, planes |
+| `fConcrete` | concrete barriers, cinder block walls, sandbags |
+| `fRocks` | rocks |
+
+Some swing counts from the test game:
+
+| Setting | 0.5 | 1 | 2 |
+|---|---|---|---|
+| a bus panel, sledgehammer | 2 | 4 | 8 |
+| a bus panel, super sledge | 1 | 2 | 3 |
+| a shack's wall sheet, sledgehammer | 1 | 2 | 4 |
+| a metal barrel torn apart, super sledge blows that land | 4 | 6 | 10 |
+| a door barricade's board, sledgehammer | 1 | 1 | 2 |
+
+- It changes how much a hit does, not what can hurt what: a pistol never chips a rock, however weak rocks are.
+- A hit far stronger than the object needs hides small changes. A sledgehammer does almost three times what a milk
+  crate's slat can take, so set `fCrates` to 3 or more to feel it there.
+- Rocks and concrete always keep a core, however weak they are.
+- Rounds in a tight line still cut a board through after about 20, however tough it is: the holes leave nothing between them.
+- Blasts don't add up on fences and panels: one that is too weak for a tough fence stays too weak.
+- Deathclaws and people with sledges have the same work to do, so tougher cover holds them up longer.
+- An INI from an older version has no `[Toughness]` section: everything then stays at 1. Copy the section in to use it.
 
 ## Compatibility
 

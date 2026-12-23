@@ -37,6 +37,12 @@ struct Record
 {
     Shape shape = Shape::Panel;
     const Material* mat = nullptr;
+    // [Toughness] (22 Dec, what players asked for: "how many hits it takes"): how many times as much it takes to break it.
+    // 1: as the material is. It scales what a hit does, never what can hurt it at all (classes and gates stay).
+    float tough = 1.f;
+    float owed = 0;  // past 8: how much of a bite the hits since the last one have earned (BiteLump)
+    float CellJ() const { return mat->cellJ * tough; }  // a square opens past this energy
+    float KPa() const { return mat->kPa * tough; }      // ... or this pressure
     uint32_t seed = 1;
     Frame f;
     // panels
@@ -249,14 +255,14 @@ inline float SquareLeft(const Record& r, float u, float v)
     int k = r.Index(i, j);
     if (r.state[k] != kSolid)
         return 0.f;
-    return std::fmax(0.f, 1.f - r.energy[k] / r.mat->cellJ);
+    return std::fmax(0.f, 1.f - r.energy[k] / r.CellJ());
 }
 
 inline int Deposit(Record& r, int i, int j, float joules)
 {
     if (!r.mat || i < 0 || j < 0 || i >= r.nu || j >= r.nv)
         return 0;
-    const float strength = r.mat->cellJ;
+    const float strength = r.CellJ();
     int opened = 0;
     std::deque<std::pair<int, float>> q;  // (cell, energy arriving)
     q.push_back({r.Index(i, j), joules});
@@ -303,8 +309,8 @@ inline void WeakenCell(Record& r, int c, float frac)
 {
     if (!r.mat || frac <= 0 || r.state[c] != kSolid)
         return;
-    const float cap = kWeakFloor * r.mat->cellJ;
-    r.energy[c] = std::fmax(r.energy[c], std::fmin(r.energy[c] + frac * r.mat->cellJ, cap));
+    const float cap = kWeakFloor * r.CellJ();
+    r.energy[c] = std::fmax(r.energy[c], std::fmin(r.energy[c] + frac * r.CellJ(), cap));
 }
 
 // The ring around squares just opened (cells: their indices): every solid square within ringCells of one (centre to
@@ -670,7 +676,7 @@ inline float CarriesFor(const Record& r, size_t c)
 {
     if (!r.mat || c >= r.hitJ.size())
         return 1.f;
-    return std::fmax(0.f, 1.f - r.hitJ[c] / (kDamageCarries * r.mat->cellJ));
+    return std::fmax(0.f, 1.f - r.hitJ[c] / (kDamageCarries * r.CellJ()));
 }
 
 // The wood left in each solid square, and the gap links not cut: bits per square (kSub x kSub samples).
@@ -799,7 +805,7 @@ inline std::vector<std::vector<int>> Collapse(Record& r, bool ragged = true, flo
             // a barricade's end after one swing that opened 9)
             std::vector<float> was(r.holes.size());
             for (size_t i = 0; i < r.holes.size(); ++i)
-                was[i] = r.holes[i].r, r.holes[i].r += std::fmin((sp - 1.f) * was[i], kSplinterMaxExtra);
+                was[i] = r.holes[i].r, r.holes[i].r += std::fmin((sp - 1.f) * was[i], kSplinterMaxExtra) / std::fmax(0.5f, r.tough);
             WoodLeft(r, PanelOutlines(r, ragged), left, link);
             for (size_t i = 0; i < r.holes.size(); ++i)
                 r.holes[i].r = was[i];
@@ -1001,7 +1007,7 @@ inline float CoreDistance(const Record& r, const float* c)
 
 constexpr float kBigChunkJ = 25000.f;  // patch: a round or blast past this takes a chunk 1.5 times the size
 inline LumpHit BiteLump(Record& r, const float* point, const float* normalOut, float energy, uint32_t biteSeed,
-                        float maxRad = 1e30f)
+                        float maxRad = 1e30f, float toughNow = 0)
 {
     LumpHit h;
     if (!r.mat)
@@ -1009,24 +1015,37 @@ inline LumpHit BiteLump(Record& r, const float* point, const float* normalOut, f
     float rad = BiteRadius(energy, r.mat->biteMinJ);
     if (rad <= 0)
         return h;
+    // [Toughness]: half as tough, twice the volume a bite (toughNow: the blast's own, BlastLump); twice as tough, half, down
+    // to an eighth. Past 8 times only every so many hits take one (at 100 a barrier took 972 tiny bites, 54 ms a cut)
+    const float smaller = std::fmin(2.f, std::cbrt(toughNow > 0 ? toughNow : r.tough));
+    if (r.tough > 8.f && (r.owed += 8.f / r.tough) < 1.f)
+        return h;
+    const float least = kBiteR0 * 0.5f / std::max(1.f, smaller);
     if (energy >= kBigChunkJ)
         rad *= 1.5f;  // patch: Gauss-size rounds and blasts take much bigger chunks (the creator, 14 Dec)
-    rad = std::min(rad, maxRad);  // nv-visuals patch 17: a vehicle's chunk from a blast, no wider than its reach
     float c[3];
-    for (int k = 0; k < 3; ++k)
-        c[k] = point[k] - normalOut[k] * rad * 0.2f;
-    float dc = CoreDistance(r, c);
-    if (dc <= 0)
+    // the bite's centre for a radius, and the radius as its core allows it (0: in the core)
+    auto fit = [&](float want) {
+        want = std::min(want, maxRad);  // nv-visuals patch 17: a vehicle's chunk from a blast, no wider than its reach
+        for (int k = 0; k < 3; ++k)
+            c[k] = point[k] - normalOut[k] * want * 0.2f;
+        const float dc = CoreDistance(r, c);
+        h.core = want * 1.15f > dc;
+        return dc <= 0 ? 0.f : h.core ? dc / 1.15f : want;
+    };
+    const float made = fit(rad);
+    if (smaller > 1.f && made > 0)
+        rad = fit(made / smaller);  // from what the core allows: a big round's bite into a thin barrier already reaches it
+    else if (smaller < 1.f)
     {
-        h.core = true;
+        const float weaker = fit(rad / smaller);  // a bigger bite sits deeper: where the core then leaves less, the bite as made
+        rad = weaker >= made ? weaker : fit(rad);
+    }
+    else
+        rad = made;
+    if (rad <= 0)
         return h;
-    }
-    if (rad * 1.15f > dc)
-    {
-        rad = dc / 1.15f;
-        h.core = true;
-    }
-    if (rad < kBiteR0 * 0.5f)
+    if (rad < least)
         return h;
     float vol = 1.f;
     for (int k = 0; k < 3; ++k)
@@ -1041,12 +1060,13 @@ inline LumpHit BiteLump(Record& r, const float* point, const float* normalOut, f
         if (budget <= 0)
             return h;
         rad = std::cbrt(budget / (4.18879f * 0.7f));
-        if (rad < kBiteR0 * 0.5f)
+        if (rad < least)
             return h;
         biteVol = budget;
     }
     r.removed += biteVol;
     r.bites.push_back({{c[0], c[1], c[2]}, rad, biteSeed});
+    r.owed = 0;
     ++r.version;
     h.bite = true;
     h.r = rad;
@@ -1108,7 +1128,7 @@ inline LumpHit ChipAt(Record& r, const float* point, const float* normalOut, flo
 // plasma) never bites or chips (D9).
 inline LumpHit ChipLump(Record& r, const float* point, const float* normalOut, float energy, uint32_t seed)
 {
-    return r.mat ? ChipAt(r, point, normalOut, ChipRadius(energy, r.mat->chipMinJ), seed) : LumpHit();
+    return r.mat ? ChipAt(r, point, normalOut, ChipRadius(energy, r.mat->chipMinJ) / std::cbrt(r.tough), seed) : LumpHit();
 }
 
 // Q2: a melee swing on a lump: concrete, rock and solid wood (D21) take a chip of the swing's size (never a bite); others nothing.
@@ -1119,7 +1139,7 @@ inline LumpHit SwingLump(Record& r, const float* point, const float* normalOut, 
     const std::string m = r.mat->name;
     if (m != "concrete" && m != "rock" && m != "solid wood")  // D21: wood lumps chip under heavy melee too
         return LumpHit();
-    return ChipAt(r, point, normalOut, s.chipR, seed);
+    return ChipAt(r, point, normalOut, std::fmin(kChipGrown, s.chipR / std::cbrt(r.tough)), seed);
 }
 
 inline LumpHit HitLump(Record& r, const float* point, const float* normalOut, const Round& rd, uint32_t seed)
@@ -1166,11 +1186,45 @@ inline int OpenDisc(Record& r, float u, float v, float rad)
     return (int)cells.size();
 }
 
+constexpr float kGougeCm = 4.f;  // the radius of what a swing leaves where it doesn't cut through yet
+
+// [Toughness] of an opening made at once (a swing, a round of Gauss size) whose radius at 1 is rad. Weaker: half as tough,
+// twice the area (never more than twice as wide). Tougher: each square in it loses 1/tough of its strength and opens when it
+// has none left, so the same opening takes that many hits. (Shrinking it instead did nothing past the one square that always
+// opens: a sledgehammer on sheet metal opened as much at 100 as at 1.) Returns the squares opened.
+inline int OpenWorn(Record& r, float u, float v, float rad)
+{
+    if (r.tough <= 1.f)
+        return OpenDisc(r, u, v, rad / std::sqrt(std::max(0.25f, r.tough)));
+    int ci, cj;
+    if (!r.mat || rad <= 0 || r.nu <= 0 || r.nv <= 0 || !r.CellAt(u, v, ci, cj))
+        return 0;
+    const int n = (int)std::ceil(rad / kCell);
+    const float strength = r.CellJ(), take = 1.0001f * strength / r.tough;
+    std::vector<int> cells;
+    for (int j = std::max(0, cj - n); j <= std::min(r.nv - 1, cj + n); ++j)
+        for (int i = std::max(0, ci - n); i <= std::min(r.nu - 1, ci + n); ++i)
+        {
+            const float du = (i - ci) * kCell, dv = (j - cj) * kCell;
+            const int c = r.Index(i, j);
+            if (du * du + dv * dv > rad * rad || r.state[c] != kSolid || (!r.frame.empty() && r.frame[(size_t)c]))
+                continue;
+            // (what it carries goes down with it, to nothing as it opens: not at kDamageCarries of the way, as rounds' does)
+            r.energy[c] += take, r.hitJ[c] += kDamageCarries * take;
+            if (r.energy[c] >= strength)
+                r.state[c] = kOpen, cells.push_back(c);
+        }
+    ++r.version;
+    if (!cells.empty())
+        WeakenRing(r, cells, rad / kCell);
+    return (int)cells.size();
+}
+
 inline int OpenAround(Record& r, float u, float v, float energy)
 {
     if (!r.mat || energy < kBlastHoleJ)
         return 0;
-    return OpenDisc(r, u, v, kCell * 3.f * std::cbrt(energy / 40000.f));
+    return OpenWorn(r, u, v, kCell * 3.f * std::cbrt(energy / 40000.f));
 }
 
 // Q2: a melee swing on a panel (only thin wood, "a plank wall", and sheet metal break): the squares within the
@@ -1185,9 +1239,13 @@ inline int SwingPanel(Record& r, float u, float v, const Swing& s)
     if (cm <= 0)
         return -1;
     const float rad = 0.5f * cm / 100.f * kUnitsPerM;
-    r.holes.push_back({u, v, rad});
+    const int opened = OpenWorn(r, u, v, rad);
+    // the round hole it leaves: the opening's, or a gouge while the wood or metal there still holds
+    int ci, cj;
+    const bool cut = r.tough <= 1.f || !r.CellAt(u, v, ci, cj) || r.state[(size_t)r.Index(ci, cj)] != kSolid;
+    r.holes.push_back({u, v, r.tough < 1.f ? rad / std::sqrt(std::max(0.25f, r.tough)) : cut ? rad : std::min(0.3f * rad, kGougeCm / 100.f * kUnitsPerM)});
     ++r.version;
-    return OpenDisc(r, u, v, rad);
+    return opened;
 }
 
 inline std::vector<Convex> LumpBites(const Record& r)
@@ -1232,10 +1290,10 @@ inline int BlastPanel(Record& r, const float* center, float kg, float woodUnits 
     if (!r.mat)
         return 0;
     int opened = 0;
-    const float kPa = r.mat->kPa * PanelBlastMul();
+    const float kPa = r.KPa() * PanelBlastMul();
     const bool thinWood = std::strcmp(r.mat->name, "thin wood") == 0;
     const float reach = thinWood ? std::max(0.1f, WoodBlastReach()) : 1.f;
-    const float within = thinWood ? woodUnits / (kUnitsPerM * reach) : 0.f;  // in the same metres as d below
+    const float within = thinWood ? woodUnits / (kUnitsPerM * reach * std::sqrt(r.tough)) : 0.f;  // in the same metres as d below
     float mid = std::isnan(r.skinK) ? (r.f.lo[r.f.k] + r.f.hi[r.f.k]) * 0.5f : r.skinK;
     std::vector<std::pair<int, float>> ring;  // Q4: solid squares between half the threshold and the threshold
     for (int j = 0; j < r.nv; ++j)
@@ -1251,7 +1309,7 @@ inline int BlastPanel(Record& r, const float* center, float kg, float woodUnits 
                                 (p[2] - center[2]) * (p[2] - center[2])) /
                       (kUnitsPerM * reach);
             const float P = Pressure(kg, d);
-            if (!r.frame.empty() && r.frame[(size_t)c] && P <= kFrameKPa * PanelBlastMul())
+            if (!r.frame.empty() && r.frame[(size_t)c] && P <= kFrameKPa * r.tough * PanelBlastMul())
                 continue;  // Q36: a post or a rail
             if (P > kPa || d <= within)
                 r.state[c] = kOpen, ++opened;
@@ -1282,7 +1340,7 @@ inline int BlastLump(Record& r, const float* center, float kg, uint32_t biteSeed
     float d = std::sqrt((p[0] - center[0]) * (p[0] - center[0]) + (p[1] - center[1]) * (p[1] - center[1]) +
                         (p[2] - center[2]) * (p[2] - center[2]));
     float P = Pressure(kg, d / kUnitsPerM);
-    if (P <= r.mat->kPa)
+    if (P <= r.KPa())
         return 0;
     if (d > 1e-3f)
         for (int k = 0; k < 3; ++k)
@@ -1290,8 +1348,12 @@ inline int BlastLump(Record& r, const float* center, float kg, uint32_t biteSeed
     else
         n[2] = 1;
     // energy as if the pressure ratio scaled the smallest bite's energy; patch: from at least 15,000 J (rock's old
-    // smallest bite, so rock's lower bite energy doesn't shrink blasts) and doubled (explosive rounds: big chunks)
-    LumpHit h = BiteLump(r, p, n, 2.f * std::max(r.mat->biteMinJ, 15000.f) * (P / r.mat->kPa), biteSeed, maxRad);
+    // smallest bite, so rock's lower bite energy doesn't shrink blasts) and doubled (explosive rounds: big chunks).
+    // [Toughness] under 1: a blast too weak for the material as made bites as one that just opens it would, times what it is
+    // over the object's own strength (its energy alone was too little for a bite there)
+    const float over = P / r.mat->kPa;
+    LumpHit h = BiteLump(r, p, n, 2.f * std::max(r.mat->biteMinJ, 15000.f) * std::fmax(1.f, over), biteSeed, maxRad,
+                         r.tough < 1.f ? std::fmin(1.f, r.tough / std::fmin(1.f, over)) : r.tough);
     return h.bite ? 1 : 0;
 }
 
